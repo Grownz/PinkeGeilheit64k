@@ -1,0 +1,1158 @@
+// Scene pass: SDF sphere tracing + PBR. Output rgb = linear HDR radiance, a = hit distance.
+out vec4 O;
+layout(binding=2) uniform sampler2D X; // title lettering, baked once by text.frag
+const int S=SC; // one program per scene: the compiler strips every other scene
+float trap;     // orbit trap / per-object id written by map()
+float gJit,gT,gPix=1.; // gPix: shrinks tolerances while zoomed
+vec3 gCam;  // per-pixel jitter; distance of the point being shaded
+vec3 gRd;
+float lim;      // max step before leaving a repetition cell (never used as a distance)
+vec3 bulbC;
+
+struct Mat{vec3 alb,emi;float metal,rough,sss,film;};
+
+// ---- per-scene environment (also the IBL source) ------------------------------
+const vec3 SUN[10]=vec3[](vec3(.6,.6,.5),vec3(-.35,.55,.75),vec3(.3,.22,.93),vec3(0,1,0),vec3(.78,.58,.22),vec3(.4,.7,-.5),vec3(.25,.93,.27),vec3(.75,.35,-.4),vec3(.82,.52,.22),vec3(.3,.65,.7));
+const vec3 SUNC[10]=vec3[](vec3(3.2,2.6,2.2),vec3(1.4,2.2,3.2),vec3(3.5,1.5,.7),vec3(0),vec3(5,3.6,2.2),vec3(1.2,1.4,2.2),vec3(1.1,2.4,2.6),vec3(3.6,3.1,2.6),vec3(5.5,4.6,3.6),vec3(2.4,1.7,2.2));
+const vec3 ZEN[10]=vec3[](vec3(.004,.006,.02),vec3(.008,.02,.06),vec3(.02,.04,.12),vec3(0),vec3(.05,.045,.06),vec3(.004,.003,.015),vec3(.03,.22,.33),vec3(.001,.001,.004),vec3(.03,.03,.055),vec3(0));
+const vec3 HOR[10]=vec3[](vec3(.07,.03,.1),vec3(.03,.13,.17),vec3(.55,.16,.12),vec3(0),vec3(.16,.11,.08),vec3(.09,.02,.11),vec3(.004,.06,.11),vec3(.004,.004,.012),vec3(.09,.07,.075),vec3(.004,0,.003));
+
+// ---- scene 7 backdrop: ringed gas giant, fully analytic (also its own IBL) ---------
+const vec3 PC=vec3(-48,-38,135),RN=vec3(.146,.959,-.243);
+const float PR=52.;
+float ringDens(float r){
+ r/=PR;
+ return smoothstep(1.3,1.4,r)*smoothstep(2.3,2.1,r)*(.25+.75*vn(vec2(r*23.,.5)))*smoothstep(.02,.05,abs(r-1.78));
+}
+float sphere(vec3 o,vec3 d,float r){float b=dot(o,d),h=b*b-dot(o,o)+r*r;return h<0.?-1.:-b-sqrt(h);}
+vec3 planet(vec3 ro,vec3 d,vec3 c){
+ vec3 L=normalize(SUN[7]),o=ro-PC;
+ float tp=sphere(o,d,PR);
+ float b=dot(o,d),miss=length(o-d*b)-PR;              // closest approach: atmosphere halo
+ if(tp>0.){
+  vec3 n=normalize(o+d*tp);
+  float lat=dot(n,RN),w=vn(n.xz*6.+T*.02)*.6+vn(n.xy*17.)*.4;
+  float band=vn(vec2(lat*11.+w*1.6,.3))*.65+vn(vec2(lat*37.+w*3.,2.))*.35;
+  vec3 a=mix(vec3(.16,.09,.07),vec3(.75,.55,.36),band);
+  a=mix(a,vec3(.25,.42,.55),smoothstep(.55,.9,abs(lat)));
+  float tr=-dot(o+d*tp,RN)/dot(L,RN);                 // ring shadow on the cloud tops
+  float sh=tr>0.?1.-.85*ringDens(length(o+d*tp+L*tr)):1.;
+  float day=smoothstep(-.15,.5,dot(n,L)),rim=pow(1.-sat(dot(n,-d)),3.);
+  c=a*day*sh*1.8+vec3(.25,.5,1.)*rim*(day*1.4+.02);
+ }else if(b<0.)c+=vec3(.25,.5,1.)*exp(-max(miss,0.)*.55)*sat(dot(normalize(o-d*b),L)+.35)*.8;
+ float tr=-dot(o,RN)/dot(d,RN);
+ if(tr>0.&&(tp<0.||tr<tp)){
+  vec3 q=o+d*tr;float r=length(q),a=ringDens(r);
+  float lit=sphere(q,L,PR)>0.?.06:1.;                 // planet shadow on the ring
+  c=mix(c,mix(vec3(.5,.4,.3),vec3(.8,.75,.7),vn(vec2(r*.9,3.)))*lit*1.3,a*.9);
+ }
+ return c;
+}
+
+// ---- Gargantua: null geodesics around a Schwarzschild black hole (units of r_s) -----
+// Binet's equation u''+u = 3/2 u^2 in vector form: a = -3/2 h^2 x / r^5, h = |x cross v|.
+// Shadow edge at impact parameter 3*sqrt(3)/2; disk from the last stable orbit (3 r_s).
+// As in Interstellar: a thin disk near 4500 K, without Doppler or gravitational colour shift.
+const vec3 BH=normalize(vec3(.1,.23,.97));
+vec4 gargantua(inout vec3 d){ // returns disk light and the transmittance; bends d
+ float co=dot(d,BH);
+ if(co<.78){ // weak field: deflection 2 r_s / b
+  float b=30.*sqrt(max(1.-co*co,.05));
+  if(co>0.)d=normalize(d+normalize(BH-d*co)*2./b);
+  return vec4(0,0,0,1);
+ }
+ vec3 up=normalize(vec3(.2,1,0)-BH*dot(vec3(.2,1,0),BH)),n=normalize(up-BH*.13);
+ vec3 e1=normalize(cross(n,BH)),e2=cross(n,e1);
+ vec3 x=-BH*30.,v=d,acc=vec3(0);
+ vec3 hv=cross(x,v);float h2=dot(hv,hv),tr=1.,side=dot(x,n),near=99.;
+ for(int i=0;i<130;i++){
+  float r2=dot(x,x),r=sqrt(r2);
+  near=min(near,r);
+  if(r<1.){tr=0.;break;}
+  if(r>31.&&dot(x,v)>0.)break;
+  float dt=clamp(.095*r,.06,3.);
+  v-=1.5*h2*x/(r2*r2*r)*dt;
+  x+=v*dt;
+  float s=dot(x,n);
+  if(s*side<0.){ // crossed the disk plane
+   vec3 q=x-v*dt*s/(s-side);float rr=length(q);
+   if(rr>2.6&&rr<12.5){
+    float a=atan(dot(q,e2),dot(q,e1))-T*3.5/(rr*sqrt(rr));
+    float tex=vn(vec2(rr*4.2,a*2.))*.55+vn(vec2(rr*11.,a*5.+3.))*.3+vn(vec2(rr*1.7,a*9.))*.15;
+    float al=smoothstep(2.6,3.3,rr)*smoothstep(12.5,6.5,rr)*sat(tex*1.7-.25);
+    vec3 col=mix(vec3(1,.46,.16),vec3(1,.82,.62),smoothstep(7.5,3.,rr))*7./(1.+(rr-2.6)*.42);
+    acc+=tr*col*al;tr*=1.-.88*al;
+   }
+  }
+  side=s;
+ }
+ acc+=vec3(1,.6,.3)*exp(-abs(near-1.55)*5.)*.5*tr;          // photon ring
+ d=normalize(v);
+ return vec4(acc,tr);
+}
+
+vec3 env(vec3 d,float r){
+ if(S==9){
+  float a=atan(d.x,d.z);
+  vec3 c=vec3(2.6,2.3,2.5)*smoothstep(.22+r,.02,abs(d.y-.62))*smoothstep(-.3,.8,sin(a*3.+1.));
+  c+=vec3(2.4,.5,1.5)*smoothstep(.2+r,0.,abs(a-1.35))*smoothstep(-.2,.1,d.y)*smoothstep(.9,.4,d.y);
+  c+=vec3(.45,.3,2.2)*smoothstep(.2+r,0.,abs(a+1.5))*smoothstep(-.2,.1,d.y)*smoothstep(.9,.4,d.y);
+  c+=vec3(1.1,.7,.95)*smoothstep(.55,1.,d.z)*smoothstep(.55,.05,d.y)*smoothstep(-.3,.05,d.y);
+  float up=sat(d.y);
+  c+=vec3(.55,.035,.26)*smoothstep(0.,.35,up)*smoothstep(1.,.3,up)*.55;
+  c+=vec3(1.6,.35,.95)*smoothstep(.035+r*.3,0.,abs(fract(d.x*2.2+d.z*.7)-.5)*.35)*smoothstep(.08,.3,up)*smoothstep(.75,.4,up);
+  float solid=smoothstep(12.,21.,T-SEC*9.);
+  c+=vec3(3.4,1.9,2.8)*smoothstep(.09+r,.0,abs(fract(d.x*1.6+d.y*.5-T*.09)-.5)-.035)*smoothstep(.25,.75,d.z)*solid;
+  return c+vec3(.012,0,.008);
+ }
+ vec3 L=normalize(SUN[S]);
+ vec3 c=mix(HOR[S],ZEN[S],pow(sat(abs(d.y)),.45+r));
+ if(d.y<0.&&S!=7)c*=mix(1.,.3,sat(-d.y*3.));
+ float k=max(dot(d,L),0.);
+ c+=SUNC[S]*(pow(k,mix(900.,3.,sqrt(r)))*mix(2.,.08,r)+pow(k,6.)*.05);
+ if(S==7&&r<.9){c+=vec3(2,1.1,.5)*pow(max(dot(d,BH),0.),60.);c=planet(vec3(0),d,c);}
+ if(S==0||S==5||S==7){
+  // softbox strips: what makes metals read as metal
+  if(r>0.&&S!=7)c+=vec3(.5,.2,.9)*smoothstep(.75-r,.95,sin(d.x*4.+1.)*sin(d.y*3.))*.35; // reflections only
+  if(r<.2){vec3 g=d*220.;float h=h31(floor(g));c+=step(.996,h)*smoothstep(.5,.1,length(fract(g)-.5))*3.;}
+ }
+ return c;
+}
+
+// ---- SDF primitives -------------------------------------------------------------
+float box(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.);}
+float smin(float a,float b,float k){float h=sat(.5+.5*(b-a)/k);return mix(b,a,h)-k*h*(1.-h);}
+void U(inout vec2 r,float d,float id){if(d<r.x)r=vec2(d,id);}
+
+// ---- scene 0: Mandelbulb --------------------------------------------------------
+vec2 bulb(vec3 p){
+ float l=length(p);if(l>1.5)return vec2(l-1.25,1);
+ vec3 z=p;float dr=1.,r=0.,n=8.+1.5*sin(T*.13)*smoothstep(4.,20.,T);
+ trap=9.;bulbC=vec3(9);
+ for(int i=0;i<8;i++){
+  r=length(z);if(r>2.)break;
+  float th=acos(clamp(z.z/r,-1.,1.))*n+T*.08,ph=atan(z.y,z.x)*n;
+  float rn=pow(r,n-1.);dr=rn*n*dr+1.;
+  z=rn*r*vec3(sin(th)*cos(ph),sin(ph)*sin(th),cos(th))+p;
+  bulbC=min(bulbC,abs(z));trap=min(trap,dot(z,z));
+ }
+ return vec2(.5*log(r)*r/dr,1);
+}
+
+// ---- scene 1: bioluminescent grove -----------------------------------------------
+float ground(vec2 x){return vn(x*.23)*1.5+vn(x*.9)*.22-.75;}
+vec2 grove(vec3 p){
+ float g=ground(p.xz);
+ vec2 res=vec2((p.y-g)*.65,2);
+ U(res,p.y,3); // still water fills everything below y=0
+ for(int k=0;k<2;k++){ // two mushroom lattices: giants and small ones
+  float cs=k==0?5.:1.7,sc=k==0?1.:.24;
+  vec2 c=floor(p.xz/cs),mid=(c+.5)*cs;
+  float h=h21(c+float(k)*17.),h2=h21(c.yx+3.1+float(k));
+  if(k==1&&h<.45){continue;}
+  vec2 q=p.xz-mid-(vec2(h2,fract(h*7.))-.5)*cs*.3;
+  float H=(1.3+2.9*h)*sc,Rc=(.55+.75*h2)*sc,base=g*(k==0?.4:1.);
+  float y=p.y-base,a=sat(y/H);
+  q+=vec2(cos(h*40.),sin(h*40.))*sin(a*2.6+T*.5*(h-.5))*.3*sc;
+  float stem=length(vec3(q.x,y-clamp(y,0.,H),q.y))-(.17-.08*a+.1*pow(1.-a,6.))*sc;
+  vec3 cq=vec3(q.x,y-H,q.y);
+  float rad=length(cq.xz);
+  float rr=min(rad,Rc*1.2);cq.y+=rr*rr/Rc*.35; // droop, bounded to keep the SDF honest
+  float e=(length(cq/vec3(1,.55,1))-Rc)*.55;
+  float gill=.035*sc*abs(sin(atan(q.y,q.x)*26.));
+  e=max(e,-cq.y-.08*sc+gill);     // flat underside with gills
+  if(min(e,stem)<res.x)trap=h;
+  U(res,smin(stem,e,.1*sc),cq.y>.0?4.:5.);
+  float edge=cs*.5-max(abs(p.x-mid.x),abs(p.z-mid.y));
+  lim=min(lim,edge+.25*sc+.05); // never overstep into a neighbour cell
+ }
+ if(p.y-g<.42&&length(p.xz-gCam.xz)<16.){
+  vec2 c=floor(p.xz/.5),mid=c*.5+.25;
+  float h=h21(c+71.),h2=fract(h*13.7);
+  if(g>.05&&h>.18){
+   vec2 q=p.xz-mid-(vec2(h2,fract(h*29.))-.5)*.24;
+   float H=.08+.2*h2*h2+.04*h,Rc=.042+.055*fract(h*7.3),y=p.y-g;
+   float d=length(vec3(q.x,y-clamp(y,0.,H),q.y))-Rc*.22;
+   d=min(d*.8,max((length(vec3(q.x,(y-H)*1.6,q.y))-Rc)*.6,H-Rc*.12-y));
+   if(d<res.x){res=vec2(d,27);trap=h;}
+  }
+  lim=min(lim,.25-max(abs(p.x-mid.x),abs(p.z-mid.y))+.07);
+ }else lim=min(lim,max(p.y-g-.36,.3));
+ return res;
+}
+
+// ---- traffic: The Fifth Element's stacked air lanes, yellow cabs and police cruisers --
+vec3 carQ;float carK;
+// q: x across, y up, z forward; nose towards +z; about 0.9 units long
+void car(vec3 q,float h,inout vec2 res){
+ float kind=floor(fract(h*7.13)*5.);
+ vec3 b=q;b.x*=1.+.55*smoothstep(.05,.45,q.z);                 // tapered nose
+ b.y-=-.02*smoothstep(.1,.45,q.z);
+ float d=box(b,vec3(.14,.035,.37))-.065;
+ d=min(d,(length((q-vec3(0,.09,-.06))/vec3(.15,.11,.24))-1.)*.1); // bubble canopy
+ vec3 s=vec3(abs(q.x)-.21,q.y+.02,q.z+.27);
+ d=smin(d,max(length(s.xy)-.062,abs(s.z)-.16),.04);             // thruster pods
+ d=min(d,box(vec3(abs(q.x)-.2,q.y-.07-(-q.z-.3)*.4,q.z+.36),vec3(.008,.07,.07))); // fins
+ if(kind<2.)d=min(d,box(q-vec3(0,.21,-.08),vec3(.07,.025,.05))-.008); // cab sign or light bar
+ d*=1.35;
+ if(d<res.x){res=vec2(d,40);carQ=q;carK=kind+fract(h*3.7)*.5;}
+ float z=q.z-clamp(q.z,-2.4,-.45);                             // light streaks behind
+ float tr=length(vec3(abs(q.x)-.12,q.y+.02,z))-.007*(1.-sat((-q.z-.45)/2.));
+ tr*=1.35;
+ if(tr<res.x){res=vec2(tr,41);carQ=q;carK=kind;}
+}
+// one lane: cars repeat along "along"; side/height are offsets from the lane centre
+void lane(vec3 p,float along,float side,float height,float dir,float seed,float speed,float gap,inout vec2 res){
+ float tube=length(vec2(side,height));
+ if(tube>.95){res.x=min(res.x,tube-.65);return;}
+ float s=along*dir-T*speed+h21(vec2(seed,3.))*40.,id=floor(s/gap),z=mod(s,gap)-gap*.5;
+ float h=h21(vec2(id,seed));
+ lim=min(lim,gap*.5-abs(z)+gap*.12);
+ z+=(h-.5)*gap*.5;
+ float before=res.x;
+ car(vec3(side*dir,height+sin(T*3.+h*40.)*.025,z)/1.35,h,res);
+ if(res.x<before)res.x=max(res.x,.8-length(p-gCam));           // never through the lens
+}
+void traffic(vec3 p,inout vec2 res){
+ float ax=floor(p.x/8.+.5),sx=p.x-ax*8.,side=sign(sx);
+ lane(p,p.z,abs(sx)-.55,p.y-.2,side,ax*4.+side,15.,7.,res);    // street level
+ float lv=clamp(floor((p.y-3.6)/3.4+.5),0.,3.),yl=3.6+3.4*lv;  // four air levels
+ lim=min(lim,max(1.7-abs(p.y-yl),0.)+.35);
+ float dir=mod(lv,2.)<1.?side:-side;
+ lane(p,p.z,abs(sx)-.85,p.y-yl,dir,ax*9.+side+lv*31.,9.+lv*3.,8.5-lv,res);
+ float az=floor(p.z/8.+.5),sz=p.z-az*8.;                       // crossing streets
+ float lc=clamp(floor((p.y-5.3)/6.8+.5),0.,1.),yc=5.3+6.8*lc;
+ lane(p,p.x,abs(sz)-.6,p.y-yc,sign(sz),az*13.+sign(sz)+lc*57.,11.,9.,res);
+}
+Mat carPaint(float id){
+ Mat m=Mat(vec3(.5),vec3(0),.55,.18,0.,0.);
+ vec3 q=carQ;int k=int(carK);
+ if(id>40.5){m.alb=vec3(0);m.emi=(k==1?vec3(.5,1.5,6):vec3(7,.7,.12))*sat(1.+(q.z+.45)*.5);return m;}
+ vec3 c=k==0?vec3(.95,.62,.01):k==1?vec3(.75,.78,.82):k==2?vec3(.6,.02,.02):k==3?vec3(.55,.57,.62):vec3(.02,.3,.36);
+ if(k==0&&abs(q.y+.01)<.03&&q.z<.25)c=mod(floor(q.z*22.)+step(q.y,-.01),2.)<1.?vec3(.01):vec3(.9);  // checker band
+ if(k==1&&q.z>-.22&&q.z<.14&&q.y<.04)c=vec3(.012,.015,.05);
+ m.alb=c;
+ if(k==3){m.metal=1.;m.rough=.08;}
+ if(length((q-vec3(0,.09,-.06))/vec3(.15,.11,.24))<1.04&&q.y>.075){m.alb=vec3(.02,.05,.08);m.metal=.9;m.rough=.03;}
+ if(q.z>.405&&abs(abs(q.x)-.05)<.035&&abs(q.y+.015)<.03)m.emi=vec3(9,8,6);            // head lamps
+ if(q.z<-.405&&abs(q.y)<.05)m.emi=vec3(8,.3,.15);                                     // tail lamps
+ if(abs(q.x)>.14&&q.z<-.415)m.emi=vec3(1,3,9)*(1.+J.z);                               // thrusters
+ if(q.y<-.065&&abs(q.x)<.11)m.emi+=vec3(.25,1.,2.6)*.7;                                // under-glow
+ if(q.y>.19){if(k==0)m.emi=vec3(3,2.2,.5);if(k==1)m.emi=fract(T*3.)<.5==q.x>0.?vec3(12,.2,.2):vec3(.2,.6,14);}
+ return m;
+}
+// ---- scene 2: megacity -----------------------------------------------------------
+vec2 city(vec3 p){
+ vec2 res=vec2(p.y,6);
+ vec2 c=floor(p.xz/8.),q=p.xz-c*8.-4.;
+ float h=h21(c),H=4.+20.*h*h+3.*h21(c.yx);
+ float w=2.1+.7*fract(h*13.);
+ vec3 b=vec3(q.x,p.y,q.y);
+ float t=box(b,vec3(w,H,w))-.05;
+ t=min(t,box(b-vec3(0,H,0),vec3(w*.65,H*.22,w*.65))-.05);
+ t=min(t,box(b-vec3(0,H*1.22,0),vec3(.04,H*.18,.04)));
+ t=max(t,-(abs(mod(p.y,3.2)-1.6)-.06)-min(abs(abs(q.x)-w),abs(abs(q.y)-w))+.02); // floor grooves
+ if(t<res.x){res=vec2(t,7);trap=h;}
+ lim=min(lim,4.-max(abs(q.x),abs(q.y))+.15);
+ traffic(p,res);
+ return res;
+}
+
+// ---- scene 4: cathedral ----------------------------------------------------------
+float window_(float y,float z){
+ float zc=mod(z,6.)-3.;
+ float a=length(vec2(zc,max(y-3.45,0.)))-1.15;
+ float m=smoothstep(.015,-.015,max(a,.95-y));
+ m*=smoothstep(.02,.08,abs(zc))*smoothstep(.02,.08,abs(fract(y*.8)-.5)); // mullions
+ return m;
+}
+vec3 hallGlass(float y,float z){ // one hue per window, small variation per pane
+ vec2 g=floor(vec2(z*2.2+y,y*2.2-z));
+ return .5+.5*cos(floor(z/6.)*2.4+h21(g)*1.3+vec3(0,2.1,4.2));
+}
+vec2 cathedral(vec3 p){
+ vec2 res=vec2(p.y,10);
+ float zc=mod(p.z,6.)-3.,x=abs(p.x);
+ vec2 q=vec2(x-5.,abs(zc)-3.);
+ float ang=atan(q.y,q.x);
+ float col=length(q)-.45-.035*abs(sin(ang*10.))-.2*smoothstep(.7,.3,p.y)-.2*smoothstep(4.6,5.2,p.y);
+ U(res,max(col,p.y-5.4),11);
+ float vault=6.2-length(vec2(p.x,max(p.y-5.,0.)*1.15));
+ vault-=.22*smoothstep(.35,.2,abs(abs(zc)-3.))+.12*smoothstep(.2,.1,abs(abs(zc*1.6)-abs(p.x*.8)));
+ U(res,max(vault,5.-p.y)*.8,11);
+ U(res,8.-x,12);
+ U(res,box(vec3(x-6.6,p.y-5.25,p.z),vec3(1.5,.3,1e5)),11); // gallery ledge
+ // suspended Menger sponge
+ vec3 m=vec3(p.x,p.y-4.9,mod(p.z,24.)-12.);
+ float bound=length(m)-2.;
+ if(bound<.3){
+  m.xz*=rot(T*.35);m.xy*=rot(T*.23);
+  float d=box(m,vec3(.95)),sc=1.;
+  for(int i=0;i<3;i++){
+   vec3 a=mod(m*sc,2.)-1.;sc*=3.;vec3 r=abs(1.-3.*abs(a));
+   d=max(d,(min(max(r.x,r.y),min(max(r.y,r.z),max(r.z,r.x)))-1.)/sc);
+  }
+  U(res,d,13);
+ }else U(res,bound,13);
+ return res;
+}
+
+// ---- scene 5: the core -------------------------------------------------------------
+vec3 lightPos(int i){float a=T*.6+float(i)*2.094;return vec3(cos(a)*4.,2.2+sin(a*1.7)*1.2,sin(a)*4.);}
+vec3 lightCol(int i){return (i==0?vec3(9,1.5,.5):i==1?vec3(.5,3,9):vec3(6,.6,7))*(1.+J.z*1.5);}
+vec2 core(vec3 p){
+ vec2 res=vec2(p.y,14);
+ vec3 c=p-vec3(0,2.1,0);
+ float b=length(c)-2.;
+ if(b<.3){
+  vec3 q=c;q.xz*=rot(T*.27);q.xy*=rot(T*.19);
+  float s=1.;
+  for(int i=0;i<5;i++){
+   q=abs(q);
+   if(q.x<q.y)q.xy=q.yx;if(q.x<q.z)q.xz=q.zx;
+   q=q*1.9-vec3(1.5,.55,.4)*(1.+.06*J.z);
+   q.yz*=rot(.25+sin(T*.21)*.35);s*=1.9;
+  }
+  float f=box(q,vec3(1.1,.35,.25))/s;
+  U(res,f,15);
+  U(res,length(c)-.35-.12*J.z,16);
+ }else U(res,b,15);
+ // liquid-metal satellites
+ float m=9.;
+ for(int i=0;i<6;i++){
+  float a=T*.45+float(i)*1.047;
+  vec3 o=vec3(cos(a)*2.9,sin(a*2.+T)*.7,sin(a)*2.9);
+  m=smin(m,length(c-o)-.28-.1*sin(T*2.+float(i)*2.),.9);
+ }
+ vec3 r=c;r.yz*=rot(T*.33);r.xy*=rot(.5);
+ m=smin(m,length(vec2(length(r.xz)-2.9,r.y))-.035,.35);
+ U(res,m,17);
+ for(int i=0;i<3;i++)U(res,length(p-lightPos(i))-.13,18.+float(i));
+ return res;
+}
+
+// ---- scene 6: abyssal reef -----------------------------------------------------------
+float bed(vec2 x){return vn(x*.23)*1.4+vn(x*.81)*.35-.8;}
+float seg(vec3 p,float h,float r){p.y-=clamp(p.y,0.,h);return length(p)-r;}
+// Five reef species at true scale against the jellyfish (bell 1.24 units = a 31 cm moon jelly,
+// so 1 unit = 25 cm): clownfish 10 cm, blue tang 28 cm, Moorish idol 23 cm,
+// emperor angelfish 36 cm, red lionfish 33 cm.
+const float FLEN[5]=float[](.42,1.1,.92,1.42,1.3),FHGT[5]=float[](.17,.27,.36,.3,.17);
+vec3 fishQ;int fishS;
+float fin(vec3 q,float d2,float th){return max(d2,abs(q.z)-th);}
+float fishSdf(vec3 q,int k,float phase){ // local, body from x=-.5 to .5, nose towards +x
+ float h=FHGT[k];
+ q.z+=sin(T*(k==0?11.:6.)+q.x*5.+phase)*.07*max(.35-q.x,0.);   // swimming wave, strongest at the tail
+ vec3 r=vec3(.4,h,.085);
+ float k0=length(q/r),k1=length(q/(r*r));
+ float d=k0*(k0-1.)/k1;
+ d=min(d,fin(q,max(abs(q.y)-(-.3-q.x)*.95-.025,max(q.x+.3,-.56-q.x)),.008));    // tail
+ d=min(d,fin(q,(length((q.xy+vec2(.07,0))/vec2(.29,h*1.42))-1.)*h,.006));        // dorsal + anal
+ d=min(d,length(vec3(q.x-.27,q.y-.035,abs(q.z)-.062))-.03);                      // eyes
+ if(k==2){ // Moorish idol: long white streamer and pointed snout
+  float u=sat((.02-q.x)/.75);
+  d=min(d,length(vec3(q.x-.02+u*.75,q.y-h*1.1-sin(u*2.2)*.3,q.z))-.012*(1.-u)-.003);
+  d=min(d,length(q-vec3(clamp(q.x,.3,.47),-.01,0))-.035);
+ }
+ if(k==4){ // lionfish: venomous dorsal spines and fan-like pectoral fins
+  float i=clamp(floor((q.x+.22)/.085+.5),0.,5.),x=i*.085-.22;
+  vec2 a=vec2(x,h*.8),b=vec2(-.13,.24),w=q.xy-a;
+  d=min(d,length(vec3(w-b*sat(dot(w,b)/dot(b,b)),q.z))-.007);
+  vec3 m=vec3(q.x-.1,q.y+.06,abs(q.z)-.07);
+  m.z-=max(-m.x,0.)*.5+max(-m.y,0.)*.3;
+  float ang=atan(m.y,m.x),ray=abs(fract(ang*4.+.5)-.5)/4.*length(m.xy);
+  if(ang<-.9&&ang>-3.1)d=min(d,max(max(ray-.009,abs(m.z)-.008),length(m.xy)-.38));
+  else d=min(d,max(length(m)-.1,abs(m.z)-.008));
+ }
+ return d*.8;
+}
+vec3 FC[5];vec2 FW[5]; // school centres and headings, computed once per pixel
+void fishSetup(){
+ float u=T-SEC*float(SLOT[6]);
+ for(int k=0;k<5;k++){ // one school per species, circling ahead of the camera
+  float phi=u*(k==0?.34:.22)+float(k)*2.1;
+  float zc=k==0?9.:k==1?15.:k==2?20.:k==3?27.:32.,yc=k==0?1.7:k==1?3.1:k==2?2.:k==3?3.95:1.5;
+  float ax=k==0?1.8:k==4?2.2:3.1;
+  FC[k]=vec3(ax*sin(phi),yc+.25*sin(phi*2.3),zc+1.6*cos(phi));
+  FW[k]=normalize(vec2(ax*cos(phi),-1.6*sin(phi)));
+ }
+}
+void fishes(vec3 p,inout vec2 res){
+ for(int k=0;k<5;k++){
+  vec3 c=FC[k];
+  float L=FLEN[k],b=length(p-c)-1.2-L;
+  if(b>.3){res.x=min(res.x,b);continue;}
+  vec2 fw=FW[k],sd=vec2(-fw.y,fw.x);
+  int n=k==0?4:k==4?1:3;
+  for(int j=0;j<n;j++){
+   float fj=float(j);
+   vec3 o=c+vec3(fw.x,0,fw.y)*(-fj*L*.8)+vec3(sd.x,0,sd.y)*(mod(fj,2.)*2.-1.)*L*.45*step(.5,fj)
+          +vec3(0,sin(T*1.3+fj*2.4)*.12+(fj-1.5)*L*.22*step(.5,fj),0);
+   vec3 q=p-o;
+   float fb=length(q)-L*.78-.05;
+   if(fb>.1){res.x=min(res.x,fb);continue;}
+   q=vec3(dot(q.xz,fw),q.y,dot(q.xz,sd))/L;
+   float d=fishSdf(q,k,fj*1.7)*L;
+   if(d<res.x){res=vec2(d,28);fishQ=q;fishS=k;}
+  }
+ }
+}
+Mat fishSkin(){
+ Mat m=Mat(vec3(.5),vec3(0),.1,.32,.35,0.);
+ vec3 q=fishQ;int k=fishS;float h=FHGT[k];
+ float edge=length(vec2(q.x/.4,q.y/h));     // >1 on the fins
+ vec3 c;
+ if(k==0){ // clownfish: orange, three white bars rimmed in black
+  c=vec3(.95,.2,.004);
+  float bar=min(min(abs(q.x-.2),abs(q.x+.04+q.y*.1)-.012),abs(q.x+.33)+.006);
+  if(bar<.05)c=vec3(.85);if(abs(bar-.052)<.012)c=vec3(.005);
+  if(edge>1.18||q.x<-.5)c=vec3(.01);
+ }else if(k==1){ // blue tang: royal blue, black palette mark, yellow tail
+  c=vec3(.008,.06,.62);
+  float mark=length((q.xy-vec2(-.06,.055))/vec2(.27,.13)),hole=length((q.xy-vec2(-.1,.02))/vec2(.13,.065));
+  if((mark<1.&&hole>1.)||(edge>1.25&&q.x>-.34))c=vec3(.004,.004,.012);
+  if(q.x<-.34&&abs(q.y)<.14)c=vec3(.95,.66,.01);
+ }else if(k==2){ // Moorish idol: two broad black bars, yellow wash, black tail
+  c=mix(vec3(.85,.86,.8),vec3(.92,.68,.04),smoothstep(.02,-.2,q.x)*smoothstep(-.34,-.2,q.x));
+  if((q.x>.1&&q.x<.27)||(q.x<-.04&&q.x>-.2)||q.x<-.38)c=vec3(.006);
+  if(q.x>.33&&q.y<.04&&q.y>-.05)c=vec3(.95,.38,.01);
+  if(q.y>h*1.2)c=vec3(.92);
+ }else if(k==3){ // emperor angelfish: slanted yellow stripes on blue, blue-black mask, yellow tail
+  float w=sin((q.y-q.x*.22)*105.);
+  c=mix(vec3(.01,.025,.28),vec3(.9,.62,.015),smoothstep(-.1,.25,w));
+  float mask=abs(q.x-.25+q.y*.25)-.062;
+  if(mask<0.)c=vec3(.004,.006,.03);if(abs(mask)<.012||abs(q.x-.12+q.y*.3)<.012)c=vec3(.06,.35,.85);
+  if(q.x>.31&&mask>.012)c=vec3(.55,.66,.75);
+  if(q.x<-.36)c=vec3(.95,.66,.01);
+ }else{ // red lionfish: maroon and cream banding, fins included
+  float w=sin(q.x*62.+q.y*14.+sin(q.y*30.)*1.2);
+  c=mix(vec3(.3,.022,.012),vec3(.85,.72,.6),smoothstep(.1,.55,w));
+ }
+ if(length(vec2(q.x-.27,q.y-.035))<.026&&abs(q.z)>.05){c=vec3(.004);m.rough=.05;}
+ m.alb=c;m.emi=c*.06;
+ return m;
+}
+
+// Jellyfish: translucent, so they are integrated along the ray instead of being hit.
+vec4 jellies(vec3 ro,vec3 rd,float tmax,float jit){
+ vec3 acc=vec3(0);float tr=1.,t=.3+jit*.04,first=0.;
+ for(int i=0;i<110&&t<tmax&&tr>.06;i++){
+  vec3 p=ro+rd*t;
+  if(p.y<2.4){if(rd.y<=0.)break;t=max(t+.05,(2.45-ro.y)/rd.y);continue;}
+  if(p.y>7.8&&rd.y>=0.)break;
+  vec2 c=floor(p.xz/7.),mid=c*7.+3.5;float h=h21(c+53.);
+  float edge=3.5-max(abs(p.x-mid.x),abs(p.z-mid.y));
+  vec3 j=p-vec3(mid.x+sin(T*.3+h*9.)*.8,4.6+h*2.+sin(T*.9+h*30.)*.35,mid.y);
+  float far_=length(j.xz)-1.;
+  if(far_>.2){t+=max(min(far_,edge),0.)+.06;continue;}
+  float pulse=1.+.14*sin(T*4.19+h*6.);
+  vec3 b=j/vec3(pulse,1./pulse,pulse);
+  float outer=length(b*vec3(1,1.35,1))-.62,bell=max(outer,-(length(b+vec3(0,.3,0))-.58));
+  float a=atan(j.z,j.x),k=floor(a*1.91+.5)/1.91;
+  vec2 q=rot(k)*j.xz;
+  q=vec2(q.x-.36-sin(j.y*4.-T*3.+k)*.07,q.y);
+  float tent=max(length(q)-.016,max(j.y+.05,-j.y-1.8));
+  float arm=max(length(j.xz-vec2(sin(j.y*7.+T*2.),cos(j.y*6.-T*2.3))*.07)-.05,max(j.y,-j.y-1.1));
+  vec2 g=abs(b.xz)-.14;
+  float gonad=length(vec2(length(g)-.09,b.y-.17))-.022;       // four rings, as in moon jellies
+  float d=min(min(bell,tent),min(arm,gonad));
+  float step_=clamp(d*.6,.022,.3);
+  if(d<.012){
+   vec3 col=.5+.5*cos(6.283*(h+vec3(.55,.75,.95)));
+   float al; vec3 e;
+   if(gonad<.012){al=.3;e=col*1.3+.35;}
+   else if(tent<.012){al=.3;e=col*.9;}
+   else if(arm<.012){al=.12;e=col*.6+.15;}
+   else{float rim=smoothstep(-.035,.0,outer);al=.035+.09*rim;e=col*(.45+.5*rim)+rim*.25+vec3(.1,.25,.3)*sat(j.y*2.);}
+   e*=(.75+.6*J.z)*exp(-t*vec3(.09,.035,.02));
+   acc+=tr*e*al;tr*=1.-al;
+   if(first==0.&&tr<.75)first=t;
+  }
+  t+=step_;
+ }
+ return vec4(acc,tr);
+}
+
+vec2 reef(vec3 p){
+ float g=bed(p.xz); // evaluated once: objects stand on the local floor
+ vec2 res=vec2((p.y-g)*.7,23);
+ if(p.y>3.4)lim=min(lim,p.y-3.2);else{ // corals: brain domes and IFS branches
+  vec2 c=floor(p.xz/3.),mid=c*3.+1.5;float h=h21(c+7.),h2=h21(c.yx+31.);
+  vec2 o=p.xz-mid-vec2(h-.5,h2-.5);float far_=length(o)-1.6;
+  if(h<.85&&far_>.4)res.x=min(res.x,far_);else{
+  vec3 q=vec3(o.x,p.y-g+.15,o.y);
+  float d=9.;
+  if(h<.4){
+   float R_=.35+h2*.55;
+   d=(length(q*vec3(1,1.3,1))-R_-.035*sin(q.x*17.)*sin(q.y*19.+q.z*7.)*sin(q.z*17.))*.5;
+  }else if(h<.85){
+   float b=length(q-vec3(0,.7,0))-1.3;
+   if(b<.2){
+    float s=1.,L=.42+.3*h2;q.xz*=rot(h*40.);
+    for(int i=0;i<4;i++){
+     d=min(d,seg(q,L,.13-.018*float(i))/s);
+     q.y-=L;q.xz*=rot(1.7+h2);q.x=abs(q.x);
+     q.xy*=rot(-.6-.05*sin(T*.8+h*30.));q*=1.3;s*=1.3;
+    }
+   }else d=b;
+  }
+  if(d<res.x){res=vec2(d,24);trap=h2;}
+  }
+  lim=min(lim,1.5-max(abs(p.x-mid.x),abs(p.z-mid.y))+.12);
+ }
+ { // kelp forest, parted along the camera corridor
+  vec2 c=floor(p.xz/2.2),mid=c*2.2+1.1;float h=h21(c+91.);
+  float far_=length(p.xz-mid)-.85;
+  if(h>.45&&abs(mid.x)>2.5){if(far_>.3)res.x=min(res.x,far_);else{
+   float y=p.y-g+.2,H=2.+5.*fract(h*7.);
+   vec2 q=p.xz-mid+vec2(sin(y*1.1+T*.9+h*20.),cos(y*.8+T*.7+h*9.))*.06*y;
+   q*=rot(y*.8+h*6.);
+   float d=max(length(q*vec2(1,5))-.13-.05*sin(y*9.),y-H)*.2;
+   if(d<res.x){res=vec2(d,25);trap=h;}
+  }}
+  lim=min(lim,1.1-max(abs(p.x-mid.x),abs(p.z-mid.y))+.12);
+ }
+ fishes(p,res);
+ return res;
+}
+float caustic(vec2 x){
+ return pow(1.-abs(sin(vn(x+T*.35)*5.+vn(x*1.7-T*.3)*5.)),5.);
+}
+vec3 surface(vec3 o,vec3 d,out float t){ // water seen from below: Snell's window
+ t=40.;
+ vec3 c=env(d,.3);
+ if(d.y<.02)return c;
+ t=min((10.-o.y)/d.y,40.);
+ vec2 x=(o+d*t).xz;
+ float w=vn(x*.9+T*.5)+vn(x*2.3-T*.7)*.5-.75;
+ float win=smoothstep(.62,.72,d.y+w*.14);
+ vec3 sky=vec3(.35,.8,.9)+SUNC[6]*pow(sat(dot(d+vec3(w,0,w)*.1,normalize(SUN[6]))),60.)*2.;
+ return mix(c+vec3(.0,.08,.11)*sat(w*3.),sky,win);
+}
+
+// ---- scene 7: orbital station -----------------------------------------------------
+vec2 station(vec3 p){
+ float bound=length(p)-5.6;
+ if(bound>.5)return vec2(bound,20);
+ vec3 q=p;q.xy*=rot(T*.14);
+ float a=atan(q.y,q.x),r=length(q.xy);
+ vec2 s=vec2(r-3.3,q.z);
+ float seg_=step(.5,fract(a*3.8197));                     // 24 hull segments
+ float ring=box(vec3(s,0),vec3(.24+.05*seg_,.38+.08*seg_,1))-.06;
+ ring=min(ring,length(vec2(r-3.3,abs(q.z)-.55))-.035);    // guide rails
+ vec2 sp=abs(q.xy);if(sp.x<sp.y)sp=sp.yx;                 // four spokes
+ float d=min(ring,max(length(vec2(sp.y,q.z))-.09,sp.x-3.3));
+ float z=q.z,hub=max(r-.55-.12*step(.6,fract(z*2.2)),abs(z)-1.5);
+ d=min(d,hub);
+ d=min(d,length(q-vec3(0,0,1.5))-.42);
+ d=min(d,max(r-.03,abs(z-2.4)-.7));
+ vec2 res=vec2(d*.8,20);
+ vec3 w=vec3(abs(p.x)-2.3,p.y,p.z+2.6);                   // solar wings stay sun-locked
+ U(res,min(box(w,vec3(1.6,.015,.75))-.01,max(length(p.yz-vec2(0,-2.6))-.06,abs(p.x)-3.9)),21);
+ U(res,max(length(p.xy)-.3-(p.z+1.5)*-.12,abs(p.z+2.4)-.9),20);
+ U(res,length((p-vec3(0,0,-3.35))*vec3(1,1,2.5))-.34,22);
+ return res;
+}
+
+// ---- scene 8: Gothic cathedral -------------------------------------------------------
+// Glass after the research: Cologne's Richter window (random squares, 72 colours), its
+// 14th-century King windows and 19th-century Bavarian figure windows, and Chartres-style
+// medallion lancets and roses (cobalt, ruby, gold, green, violet in black lead).
+const vec3 BLUE=vec3(.012,.05,.55),RUBY=vec3(.62,.008,.012),GOLD=vec3(.95,.52,.03),
+ GREEN=vec3(.02,.36,.09),VIOLET=vec3(.2,.015,.36),PEARL=vec3(.7,.74,.62),SKIN=vec3(.75,.4,.24);
+float arch(vec2 p,float w,float spring){ // equilateral pointed arch, sill at y=0; <0 inside
+ p.x=abs(p.x);
+ return max(p.y<spring?p.x-w:length(p-vec2(-w,spring))-2.*w,-p.y);
+}
+vec3 jewel(float h){h*=5.;return h<1.?BLUE:h<2.?RUBY:h<3.?GOLD:h<4.?GREEN:VIOLET;}
+float lead(float d,float w){return smoothstep(w*.5,w,abs(d));}
+// one lancet: q from the sill centre; kind 0 medallions, 1 King window, 2 Bavarian figure
+vec3 lancet(vec2 q,float w,float H,float seed,int kind){
+ float d=arch(q,w,H);
+ if(d>-.035)return vec3(0);
+ vec3 c;float l=1.;
+ if(d>-.19){ // jewelled border strip
+  float k=q.y*6.;c=mod(floor(k),3.)<1.?GOLD:mod(floor(k),3.)<2.?RUBY:GREEN;
+  l=lead(fract(k+.5)-.5,.12)*lead(d+.19,.035);
+ }else if(kind==0){
+  float k=floor(q.y/1.25),y=mod(q.y,1.25)-.625;
+  vec2 m=vec2(q.x,y)/(w*.82);
+  float r=length(m),a=atan(m.y,m.x);
+  if(r<.66){ // medallion: quatrefoil scene in a gold ring
+   float f=r-.34-.14*abs(cos(a*2.));
+   c=f<0.?(length(m-vec2(0,.1))<.12?SKIN:mod(k+seed,2.)<1.?GREEN:VIOLET):RUBY;
+   if(r>.53){c=mod(floor(a*3.82),2.)<1.?GOLD:PEARL;l=lead(fract(a*3.82+.5)-.5,.1);}
+   l*=lead(f,.04)*lead(r-.53,.035)*lead(r-.66,.045);
+  }else{ // diaper ground
+   vec2 g=vec2(q.x+q.y,q.x-q.y)*4.2;
+   c=h21(floor(g))>.82?RUBY:BLUE;
+   l=lead(min(abs(fract(g.x+.5)-.5),abs(fract(g.y+.5)-.5)),.09)*lead(r-.66,.045);
+  }
+ }else{
+  float reg=kind==1?3.3:6.,k=floor(q.y/reg),y=mod(q.y,reg),s=seed+k*3.7;
+  vec2 m=vec2(q.x,y*(kind==1?1.:.62));
+  c=fract(s*.37)<.5?BLUE:RUBY;
+  vec2 g=m*7.;g.x+=step(1.,mod(g.y,2.))*.5;
+  l=lead(min(abs(fract(g.x+.5)-.5),abs(fract(g.y+.5)-.5)),.07);
+  float cape=abs(m.x)-.2-(1.55-m.y)*.24;            // mantle
+  if(max(cape,max(.3-m.y,m.y-1.55))<0.){
+   c=jewel(fract(s*.61+.2));
+   if(abs(m.x)<.07+.03*sin(m.y*9.+s))c=fract(s*.29)<.5?GOLD:PEARL;
+   l=lead(abs(abs(m.x)-.1-.04*sin(m.y*5.+s))-.02,.02);
+  }
+  float head=length((m-vec2(0,1.74))*vec2(1.12,1)),halo=length(m-vec2(0,1.78));
+  if(halo<.38){c=GOLD;l=lead(halo-.35,.02);}
+  if(head<.23){c=SKIN;l=lead(head-.22,.025)*lead(length(vec2(abs(m.x)-.07,m.y-1.77))-.012,.022)*lead(length(vec2(m.x*.6,m.y-1.63))-.012,.02);}
+  if(m.y>1.9&&m.y<2.08+.06*abs(sin(m.x*40.))&&abs(m.x)<.17){c=GOLD;l=1.;} // crown
+  float gable=m.y-2.95+abs(m.x)*1.3;                // architectural canopy
+  if(m.y>2.25&&abs(gable)<.16){c=gable>0.?PEARL:GOLD;l=lead(fract(m.x*9.)-.5,.1)*lead(abs(gable)-.14,.03);}
+  if(m.y<.28){c=mod(floor(m.x*9.),2.)<1.?PEARL:GREEN;l=lead(m.y-.27,.03);}
+  l*=lead(cape,.04);
+ }
+ float piece=vn(q*9.+seed)*.6+vn(q*31.)*.4;          // hand-blown glass is never even
+ return c*(.45+1.1*piece)*l*smoothstep(-.035,-.06,d);
+}
+vec3 rose(vec2 q){ // Chartres-style wheel: hub, 12 petals, 24 roundels in stone tracery
+ float r=length(q),a=atan(q.y,q.x);
+ if(r>3.55)return vec3(0);
+ float seg=6.2831853/12.,k=floor(a/seg+.5),b=a-k*seg;
+ vec2 m=r*vec2(cos(b),sin(b));
+ vec3 c;float l;
+ if(r<.75){float f=r-.36-.14*cos(a*8.);c=f<0.?GOLD:RUBY;l=lead(f,.04)*lead(r-.68,.07);}
+ else if(r<2.35){
+  float pet=length((m-vec2(1.55,0))/vec2(.8,.34))-1.;
+  c=pet<0.?(length(m-vec2(1.6,0))<.2?PEARL:mod(k,2.)<1.?BLUE:RUBY):BLUE*.7;
+  vec2 g=vec2(r*4.,a*12.);
+  l=lead(pet,.13)*lead(min(abs(fract(g.x)-.5),abs(fract(g.y)-.5)),.06)*lead(r-2.3,.07)*lead(r-.8,.07);
+ }else{
+  float s2=seg*.5,k2=floor(a/s2)+.5,b2=a-k2*s2;
+  float o=length(r*vec2(cos(b2),sin(b2))-vec2(2.95,0));
+  c=o<.33?(o<.14?GOLD:mod(floor(k2),2.)<1.?RUBY:GREEN):r>3.3?BLUE:vec3(0);
+  l=lead(o-.33,.07)*lead(o-.14,.03)*lead(r-3.3,.05);
+ }
+ return c*(.5+vn(q*8.)+.4*vn(q*27.))*l*.5*2.;
+}
+vec3 richter(vec2 q){ // 72 colours placed by chance
+ vec2 g=q/.13,id=floor(g),f=abs(fract(g)-.5);
+ float n=floor(h21(id+31.)*72.);
+ vec3 c=.5+.5*cos(n*2.39996+vec3(0,2.1,4.2));
+ return c*c*(.12+.9*fract(n*.381))*step(max(f.x,f.y),.45);
+}
+vec3 domGlass(vec3 p){ // all windows, addressed by world position
+ float zc=mod(p.z,4.)-2.,bay=floor(p.z/4.);
+ if(p.z>47.8){ // east end: rose above five lancets
+  if(p.y>9.)return rose(p.xy-vec2(0,13.2));
+  float i=floor(p.x/1.5+.5);
+  return abs(i)<2.5?lancet(vec2(p.x-i*1.5,p.y-2.4),.6,4.6,i+20.,0):vec3(0);
+ }
+ if(abs(p.x)<6.){ // clerestory: two lancets and an oculus per bay
+  vec2 q=vec2(abs(zc)-.72,p.y-7.6);
+  float o=length(vec2(zc,p.y-12.5));
+  if(o<.5)return (o<.2?GOLD:mod(floor(atan(p.y-12.5,zc)*1.91),2.)<1.?RUBY:BLUE)*lead(o-.2,.04)*step(o,.45);
+  if(p.x<0.&&mod(bay,3.)<1.)return richter(vec2(zc,p.y))*step(arch(vec2(q.x,q.y),.6,3.3),-.04);
+  return lancet(q,.62,3.3,bay*2.+step(0.,zc)+(p.x>0.?0.:40.),p.x>0.?(mod(bay,2.)<1.?1:0):1);
+ }
+ return lancet(vec2(zc,p.y-1.4),1.05,2.4,bay*5.+step(0.,p.x),2); // aisle windows
+}
+// ---- the great organ: chrome facade pipes whose tops cradle the rose window ----------
+// Laid out like a cathedral case: a gallery, flats of pipes with conical feet and cut mouths,
+// flanked by taller towers. The heights follow a circle around the rose (centre y=13.2).
+// Melody and chords are the same tables synth.h plays: a pipe shakes while its note sounds.
+const int MEL[32]=int[](4,4,2,4,7,6,4,2, 5,5,4,2,5,7,5,4, 4,4,6,7,9,7,6,4, 6,6,8,6,3,4,6,1);
+const int CHORD[4]=int[](21,37,84,74);       // scale degrees of Am F C G as bit masks
+float pipeNote; // how strongly the pipe being evaluated is sounding
+void organ(vec3 p,inout vec2 res){
+ float id=clamp(floor(p.x/.42+.5),-11.,11.),x=id*.42,R_=3.95;
+ float top=abs(x)<R_?13.2-sqrt(R_*R_-x*x):13.2+(abs(x)-R_)*1.1+.25*mod(abs(id),2.);
+ int deg=int(mod(id+21.,7.));
+ float beat=T*48000./5625.,step_=mod(beat,4.),amp=0.;
+ if(deg==MEL[int(beat/4.)&31]%7)amp=exp(-step_*.45)*min(step_*8.,1.);
+ if((CHORD[int(beat/32.)&3]>>deg&1)==1)amp+=.3;
+ float base=5.25,mouth=base+.85+.25*mod(abs(id),2.)*.4;
+ vec3 q=vec3(p.x-x-sin(T*150.+id*2.3)*.028*amp,p.y,p.z-47.25);
+ float rad=.168*(1.+.07*amp*sin(T*97.+id));
+ float r=length(q.xz);
+ float body=max(r-rad,max(mouth-q.y,q.y-top));
+ body=max(body,-max(r-rad+.028,top-.22-q.y));                     // open top
+ float fk=sat((q.y-base)/(mouth-base));
+ float foot=max((r-mix(.035,rad,fk))*.9,max(base-q.y,q.y-mouth+.015));
+ float d=min(body,foot);
+ d=max(d,-box(q-vec3(0,mouth+.06,-rad),vec3(.105,.065,.07)));       // the mouth
+ d=min(d,box(q-vec3(0,mouth+.14,-rad+.016),vec3(.11,.016,.03)));  // upper lip
+ if(d<res.x){res=vec2(d,42);pipeNote=amp;}
+ lim=min(lim,.21-abs(p.x-x)+.035);
+ // gallery, case posts, crown mouldings
+ float wood=box(p-vec3(0,4.85,47.2),vec3(5.35,.4,.75))-.02;
+ wood=min(wood,box(vec3(abs(p.x)-5.12,p.y-9.7,p.z-47.25),vec3(.17,4.6,.2))-.02);
+ wood=min(wood,box(vec3(abs(p.x)-2.4,p.y-3.9,p.z-47.6),vec3(.14,.7,.35)));   // corbels
+ // dark backing panel, cut to the same circle, so the chrome stands out
+ wood=min(wood,max(box(p-vec3(0,9.7,47.75),vec3(5.2,4.6,.08)),R_+.12-length(vec2(p.x,p.y-13.2))));
+ U(res,wood,43);
+ float gold=box(vec3(p.x,abs(p.y-4.85)-.4,p.z-46.42),vec3(5.4,.045,.045));
+ gold=min(gold,box(vec3(mod(p.x,.6)-.3,p.y-4.85,p.z-46.44),vec3(.05,.22,.02))+step(5.2,abs(p.x)));
+ gold=min(gold,length(vec3(abs(p.x)-5.12,p.y-14.55,p.z-47.25))-.24);
+ U(res,gold,13);
+}
+vec2 dom(vec3 p){
+ vec2 res=vec2(p.y,30);
+ float x=abs(p.x),zc=mod(p.z,4.)-2.;
+ vec2 q=vec2(x-4.8,abs(zc)-2.);                       // clustered piers
+ float pier=length(q)-.34-.14*smoothstep(.7,.3,p.y)-.07*smoothstep(.3,.0,abs(p.y-5.9));
+ pier=min(pier,min(length(vec2(abs(q.x)-.36,q.y)),length(vec2(q.x,abs(q.y)-.36)))-.12);
+ U(res,max(pier,p.y-13.6),31);
+ float wall=abs(x-4.93)-.2;                           // nave wall: arcade, triforium, clerestory
+ wall=max(wall,-arch(vec2(zc,p.y),1.55,3.2));
+ wall=max(wall,-arch(vec2(mod(zc,.8)-.4,p.y-6.35),.24,.55));
+ float clere=min(arch(vec2(abs(zc)-.72,p.y-7.6),.62,3.3),length(vec2(zc,p.y-12.5))-.5);
+ wall=max(wall,-max(clere,x-4.95));                   // recessed panes
+ wall=min(wall,max(abs(x-4.73)-.12,abs(p.y-7.45)-.09)); // string course
+ U(res,max(wall,p.y-18.),31);
+ U(res,8.6-x,31);
+ U(res,max(5.-x,abs(p.y-6.3)-.15),31);                 // aisle roof
+ float v=6.8-length(vec2(x+2.,max(p.y-13.,0.)));       // pointed vault with ribs
+ float rib=min(min(abs(abs(zc)-x*.4167),abs(abs(zc)-2.)),x);
+ v-=.16*smoothstep(.17,.07,rib);
+ U(res,max(v,13.-p.y)*.85,31);
+ U(res,48.-p.z,31);
+ if(p.z>45.8&&abs(p.x)<5.6)organ(p,res);else res.x=min(res.x,max(45.9-p.z,abs(p.x)-5.5));
+ if(p.y<1.6&&p.z<39.){ // pews
+  vec3 b=vec3(x-2.15,p.y,mod(p.z,1.4)-.7);
+  float d=min(box(b-vec3(0,.48,0),vec3(1.45,.04,.2)),box(b-vec3(0,.72,-.22),vec3(1.45,.32,.035)));
+  d=min(d,box(vec3(abs(b.x)-1.45,b.y-.5,b.z+.05),vec3(.05,.5,.26)));
+  U(res,d,32);
+ }else if(p.z<39.)res.x=min(res.x,p.y-1.45);
+ // altar, reredos and candles
+ U(res,min(box(p-vec3(0,.2,44.),vec3(3.2,.2,1.6)),box(p-vec3(0,1.,44.2),vec3(1.6,.6,.55))),31);
+ U(res,box(p-vec3(0,1.72,44.2),vec3(1.7,.12,.6)),13);
+ vec3 k=p-vec3(clamp(floor(p.x/.55+.5),-3.,3.)*.55,2.2,44.);
+ U(res,max(length(k.xz)-.035,abs(k.y)-.35),32);
+ U(res,length((k-vec3(0,.44,0))*vec3(1,.55,1))-.045,33);
+ return res;
+}
+
+// ---- scene 9: pink liquid metal, the title rising out of it -------------------------
+float word(vec3 p,int row,float start){
+ float u=T-SEC*9.;
+ float up=smoothstep(start,start+9.,u-(p.x+5.)*.4);  // letters surface from left to right
+ float wet=1.-up;
+ vec2 q=vec2(p.x+sin(p.y*3.+T*2.)*.12*wet,p.y+wet*(row==0?6.8:3.3));
+ vec2 size=vec2(10.4,7.2),uv=(q-vec2(-5.2,-.4))/size;
+ vec2 t=textureLod(X,clamp(uv,0.,1.),0.).rg;
+ float d=(row==0?t.r:t.g)+length((uv-clamp(uv,0.,1.))*size);
+ // chiselled profile: the faces rise to a ridge along each stroke
+ float z=abs(p.z)-.14-min(max(-d,0.),.24)*.9;
+ return max(d,z*.6)*.75-.015-.03*wet;
+}
+vec2 pinkPool(vec3 p){
+ float u=T-SEC*9.;
+ float r=length(p.xz);
+ float h=sin(p.x*1.4+T*1.6)*sin(p.z*1.8-T*1.1)*.07+sin(dot(p.xz,vec2(2.6,3.3))+T*2.1)*.022
+        +sin(r*6.-T*5.)*.05*exp(-r*.3)*(.5+J.z);
+ vec2 res=vec2((p.y-h)*.85,34);
+ float l=min(word(p,0,6.),word(p,1,1.));
+ // strands of liquid trail the upper word until they snap
+ float k=floor(p.x/1.3+.5),pull=smoothstep(6.5,15.5,u-(k*1.3+5.)*.4);
+ float neck=sin(pull*3.14159);
+ if(neck>.01&&abs(k)<4.){
+  vec3 s=p-vec3(k*1.3,0,0);
+  s.y-=clamp(s.y,0.,pull*2.6);
+  l=smin(l,length(s)-.16*neck*neck*(1.-.6*sin(clamp(p.y/(pull*2.6+.01),0.,1.)*3.14159)),.3);
+ }
+ float k2=.1+.3*(1.-smoothstep(10.,24.,u));          // meniscus: gooey while emerging
+ if(l<res.x)res.y=35.;
+ res.x=smin(res.x,l,k2);
+ return res;
+}
+
+vec2 map(vec3 p){
+ lim=1e9;
+ if(S==0)return bulb(p);
+ if(S==1)return grove(p);
+ if(S==2)return city(p);
+ if(S==4)return cathedral(p);
+ if(S==6)return reef(p);
+ if(S==7)return station(p);
+ if(S==8)return dom(p);
+ if(S==9)return pinkPool(p);
+ return core(p);
+}
+
+// ---- tracing helpers -----------------------------------------------------------------
+int steps;
+vec2 march(vec3 ro,vec3 rd,float tmax,int n){
+ // over-relaxed sphere tracing (Keinert 2014): a long step is kept only if the two
+ // empty spheres still overlap, otherwise it is taken back. Same hits, fewer steps.
+ float t=.02,prev=0.,len=0.,w=1.,W=S==0?1.:1.6;
+ for(steps=0;steps<n;steps++){
+  vec2 h=map(ro+rd*t);
+  float r=min(h.x,lim);
+  if(w>1.&&abs(r)+prev<len){t-=len-len/w;len=0.;w=1.;continue;}
+  if(abs(h.x)<.0006*t*(S==0?.6:1.)*gPix)return vec2(t,h.y);
+  w=W;len=r*w;prev=abs(r);t+=len;
+  if(t>tmax&&w>1.){t-=len-r;len=r;w=1.;}
+  if(t>tmax)return vec2(tmax,0);
+ }
+ vec2 h=map(ro+rd*t);
+ return vec2(t,h.x<.02*t?h.y:0.);
+}
+vec3 normal(vec3 p,float t){
+ vec2 e=vec2(1,-1)*max(.0006*t,.0002)*gPix;
+ return normalize(e.xyy*map(p+e.xyy).x+e.yyx*map(p+e.yyx).x+e.yxy*map(p+e.yxy).x+e.xxx*map(p+e.xxx).x);
+}
+float shadow(vec3 p,vec3 L,float tmax){ // SDF soft shadow with penumbra estimate
+ float r=1.,t=.02+.03*gJit;
+ for(int i=0;i<(S==6?24:40)&&t<tmax;i++){
+  float h=map(p+L*t).x;
+  r=min(r,10.*h/t);
+  if(r<.005)break;
+  t+=clamp(min(h,lim),S==6?.045:.02,.6);
+ }
+ r=sat(r);return r*r*(3.-2.*r);
+}
+float ao(vec3 p,vec3 n){
+ float o=0.,s=1.,k=S==0?.35:1.;
+ for(int i=1;i<=5;i++){float h=.07*float(i)*k;o+=(h-map(p+n*h).x)/k*s;s*=.7;}
+ return sat(1.-1.7*o);
+}
+
+// ---- materials -----------------------------------------------------------------------
+float masonry(vec3 p){ // ashlar blocks with mortar joints and tool marks
+ float u=p.z+p.x*.7,row=floor(p.y*2.2);
+ vec2 g=abs(fract(vec2(u*1.1+row*.47,p.y*2.2))-.5);
+ return smoothstep(.5,.43,max(g.x,g.y))*.018+vn(vec2(u,p.y)*13.)*.006+vn(vec2(u,p.y)*47.)*.0015;
+}
+vec3 relief(vec3 p,vec3 n){
+ vec3 a=normalize(cross(n,abs(n.y)<.9?vec3(0,1,0):vec3(1,0,0))),b=cross(n,a);
+ float h=masonry(p),e=.008;
+ return normalize(n-(a*(masonry(p+a*e)-h)+b*(masonry(p+b*e)-h))/e/(1.+gT*.12));
+}
+Mat material(float id,vec3 p,inout vec3 n){
+ Mat m=Mat(vec3(.5),vec3(0),0.,.5,0.,0.);
+ int k=int(id);
+ if(k==1){
+  map(p);
+  vec3 c=.5+.5*cos(vec3(0,.8,1.7)+trap*4.+bulbC.y*3.);
+  m.alb=c*c*.7+.03;m.rough=.28;m.metal=.35;m.film=sat(1.-bulbC.x*1.5);m.sss=.3;
+  m.emi=vec3(2.5,.7,.2)*pow(sat(1.-bulbC.z*9.),3.)*(.4+2.*J.z);
+ }else if(k==2){
+  float f=vn(p.xz*5.)*.5+vn(p.xz*23.)*.5;
+  m.alb=mix(vec3(.015,.04,.03),vec3(.05,.12,.08),f);m.rough=.8;
+  m.emi=vec3(.1,1,.7)*step(.86,vn(p.xz*14.))*step(.55,vn(p.xz*1.3))*.8;
+ }else if(k==3){
+  vec2 w=p.xz*2.;
+  vec2 g=vec2(vn(w+T*.3)-vn(w*1.7-T*.2+5.),vn(w.yx-T*.25)-vn(w.yx*1.9+T*.3));
+  n=normalize(vec3(g.x*.07,1,g.y*.07));
+  m.alb=mix(vec3(.002,.012,.02),vec3(.03,.13,.11),exp(min(ground(p.xz),0.)*7.));m.rough=.025;
+ }else if(k==4||k==5){
+  map(p);
+  float h=trap;
+  vec3 c=.5+.5*cos(6.283*(h*.8+vec3(.55,.75,.95)));
+  m.alb=c*.55;m.rough=.35;m.sss=1.;
+  float spots=smoothstep(.72,.8,vn(p.xz*7.+h*30.));
+  if(k==4)m.emi=c*spots*(1.+2.*J.z);
+  else{m.alb=c*.25+.1;m.emi=c*(.12+.2*J.z)*smoothstep(0.,3.,p.y+1.);}
+ }else if(k==6){
+  float w=vn(p.xz*.7)*.7+vn(p.xz*5.)*.3;
+  m.alb=vec3(.025);m.rough=mix(.03,.5,smoothstep(.42,.6,w));m.metal=.3;
+  vec2 g=abs(p.xz-8.*floor(p.xz/8.+.5));
+  m.emi=vec3(1,.45,.1)*smoothstep(.04,.02,abs(g.x-.04))*step(.5,fract(p.z*.6))*.5;
+ }else if(k==7){
+  vec2 c=floor(p.xz/8.),q=p.xz-c*8.-4.;
+  float h=h21(c);
+  float u=abs(n.x)>abs(n.z)?q.y:q.x;
+  vec2 g=vec2(u*2.6,p.y*2.5),f=fract(g);
+  float r=h31(vec3(floor(g),h*91.));
+  float win=step(.1,f.x)*step(f.x,.9)*step(.2,f.y)*step(f.y,.85)*step(abs(n.y),.5);
+  m.alb=mix(vec3(.09,.1,.12),vec3(.02,.03,.05),win);m.metal=mix(.1,.85,win);m.rough=mix(.5,.08,win);
+  if(win>0.){ // intersect the view ray with a virtual room behind the pane
+   bool sx=abs(n.x)>abs(n.z);
+   vec3 rdl=vec3(sx?gRd.z:gRd.x,gRd.y,max(-dot(gRd,n),.05));
+   vec3 size=vec3(1./2.6,1./2.5,.45),o=vec3(f*size.xy,0);
+   vec3 tt=(step(0.,rdl)*size-o)/(rdl+1e-5);
+   float th=min(tt.x,min(tt.y,tt.z));
+   vec3 q=(o+rdl*th)/size;
+   float shade_=th==tt.z?.55+.45*step(.35,q.y)*(1.-.7*step(.55,h31(vec3(floor(g),7)))*step(abs(q.x-.5),.22)*step(q.y,.62))
+     :th==tt.y?(rdl.y>0.?1.1+2.5*step(length(q.xz-.5),.18):.22):.4;
+   shade_*=1.-.4*q.z;
+   vec3 lamp=r>.9?vec3(.4,.8,1.6):vec3(1.5,.85,.35);
+   m.emi=step(.68,r)*lamp*(.6+fract(r*37.))*shade_*1.3+(1.-step(.68,r))*vec3(.012,.016,.028)*shade_;
+   if(fract(r*11.)>.8)m.emi*=.45+.55*step(.45,fract(q.y*14.)); // blinds
+  }else n=normalize(n+vec3(0,(smoothstep(.12,0.,fract(p.y*2.5))-smoothstep(.88,1.,fract(p.y*2.5)))*.5,0));
+  if(h>.7)m.emi+=(.5+.5*cos(h*40.+vec3(0,2,4)))*smoothstep(.09,.03,abs(abs(u)-1.9))*(1.5+3.*J.z)*step(abs(n.y),.5);
+ }else if(k==40||k==41){map(p);return carPaint(id);}
+ else if(k==10){
+  vec2 g=floor(p.xz*.75);
+  float v=vn(p.xz*1.5+vn(p.xz*3.)*3.);
+  m.alb=mix(vec3(.04,.035,.035),vec3(.45,.4,.34),mod(g.x+g.y,2.))*(.7+.6*smoothstep(.4,.5,v)*smoothstep(.6,.5,v));
+  m.rough=.07;m.metal=.15;
+  n=normalize(n+vec3(vn(p.xz*2.3)-.5,0,vn(p.xz*2.3+7.)-.5)*.012); // worn slabs
+ }else if(k==11){
+  float f=vn(p.zy*6.+p.x*3.)*.5+vn(p.xz*19.+p.y*17.)*.5;
+  m.alb=vec3(.38,.31,.24)*(.7+.5*f);m.rough=.65;n=relief(p,n);
+ }else if(k==12){
+  float w=window_(p.y,p.z);
+  m.alb=vec3(.3,.24,.19);m.rough=.7;
+  if(w<.01)n=relief(p.zyx,n.zyx).zyx;
+  vec3 glass=hallGlass(p.y,p.z);
+  if(p.x>0.)m.emi=glass*w*2.2;else m.emi=glass*w*.5;
+ }else if(k==13){m.alb=vec3(1,.72,.35);m.metal=1.;m.rough=.18;m.emi=vec3(1,.5,.15)*J.z*.25;}
+ else if(k==14){
+  float r=length(p.xz);
+  m.alb=vec3(.03);m.metal=.8;m.rough=.06+.25*step(.9,fract(r*2.));
+  float ring=smoothstep(.06,.0,abs(fract(r*.35-T*.533)-.5));
+  m.emi=(.5+.5*cos(r*.5+vec3(0,2,4)))*ring*(.15+2.5*J.z)*exp(-r*.07);
+ }else if(k==15){m.alb=vec3(.55,.57,.62);m.metal=1.;m.rough=.22;m.film=.8;}
+ else if(k==16){m.emi=vec3(8,3.5,1.5)*(.6+2.*J.z);}
+ else if(k==17){m.alb=vec3(.9);m.metal=1.;m.rough=.05;}
+ else if(k==20){
+  vec3 q=p;q.xy*=rot(T*.14);
+  float a=atan(q.y,q.x),r=length(q.xy);
+  vec2 g=floor(vec2(a*14.,q.z*9.+r*3.));
+  float h=h21(g);
+  m.alb=vec3(.55,.57,.6)*(.55+.45*h);m.metal=.85;m.rough=.22+.3*h21(g+9.);
+  if(h>.93)m.alb=vec3(.8,.35,.08);
+  vec2 w=fract(vec2(a*38.197,q.z*7.));
+  m.emi=vec3(1.6,1.1,.6)*step(.55,h21(floor(vec2(a*38.197,q.z*7.))))*step(.25,w.x)*step(w.x,.75)*step(.3,w.y)*step(w.y,.7)*step(3.,r)*step(abs(q.z),.36);
+  m.emi+=vec3(6,.3,.2)*step(length(vec2(fract(a*.6366+.5)-.5,q.z)),.05)*step(3.5,r)*(.3+J.z);
+ }else if(k==21){
+  vec2 g=abs(fract(vec2(p.x*5.,p.z*5.))-.5);
+  float line=step(.45,max(g.x,g.y));
+  m.alb=mix(vec3(.02,.035,.12),vec3(.6,.45,.2),line);m.metal=.9;m.rough=mix(.12,.35,line);m.film=.25;
+ }else if(k==22){m.emi=vec3(.6,2.2,6)*(1.+2.*J.z);}
+ else if(k==23){
+  float v=vn(p.xz*26.)*.4+vn(p.xz*3.)*.6;
+  m.alb=vec3(.32,.27,.18)*(.6+.7*v);m.rough=.85;
+ }else if(k==24){
+  map(p);
+  vec3 c=.5+.5*cos(6.283*(trap+vec3(0,.3,.55)));
+  m.alb=c*c*.7+.04;m.rough=.55;m.sss=.6;
+  m.emi=c*smoothstep(.7,.85,vn(p.xy*11.+p.z*7.))*(.25+J.z);
+ }else if(k==25){m.alb=vec3(.14,.32,.04);m.rough=.45;m.sss=1.;}
+ else if(k==28){map(p);return fishSkin();}
+ else if(k==30){
+  vec2 g=vec2(p.x+p.z,p.x-p.z)*.9;
+  float v=vn(p.xz*1.7+vn(p.xz*4.)*2.);
+  m.alb=mix(vec3(.11,.075,.055),vec3(.36,.32,.26),mod(floor(g.x)+floor(g.y),2.))*(.75+.4*v);m.rough=.14;
+ }else if(k==31){
+  if((abs(p.x)>4.9&&p.y<14.)||p.z>47.8){
+   vec3 e=domGlass(p);
+   if(e.r+e.g+e.b>0.){m.alb=vec3(.01);m.rough=.12;m.emi=e*1.9;return m;}
+  }
+  float f=vn(p.zy*5.+p.x*3.)*.5+vn(p.xz*17.+p.y*13.)*.5;
+  m.alb=vec3(.34,.3,.25)*(.75+.45*f);m.rough=.72;
+  n=abs(n.x)>abs(n.z)?relief(p,n):relief(p.zyx,n.zyx).zyx;
+ }else if(k==32){float f=vn(vec2(p.x*3.,(p.y+p.z)*40.));m.alb=vec3(.16,.07,.025)*(.6+.8*f);m.rough=.38;}
+ else if(k==33){m.emi=vec3(9,4,1)*(.8+.4*vn(vec2(T*9.,p.x*7.)));}
+ else if(k==34){m.alb=vec3(1,.11,.46);m.metal=1.;m.rough=.07;}
+ else if(k==35){ // letters: the artwork's hatching while wet, then solid mirror-polished pink
+  float solid=smoothstep(12.,21.,T-SEC*9.);
+  m.alb=mix(vec3(1,.16,.55),vec3(1,.24,.6),solid);m.metal=1.;m.rough=mix(.16,.035,solid);
+  float line=smoothstep(.25,.0,abs(fract(p.y*14.)-.5));
+  m.emi=vec3(1,.04,.4)*(line*(.22+.5*J.z)*(1.-solid)+mix(.05,.11+.1*J.z,solid))*smoothstep(.0,.6,p.y);
+  // a gentle pillow on the flat faces lets the studio lights slide across them
+  n=normalize(n+vec3(sin(p.x*2.1+p.y*.8+T*.5),sin(p.y*2.6-p.x*.6-T*.35),0)*.16*solid);
+ }
+ else if(k==27){
+  map(p);
+  vec3 c=.5+.5*cos(6.283*(trap*1.7+vec3(.55,.75,.95)));
+  m.alb=c*.55;m.rough=.3;m.sss=1.;m.emi=c*(.22+.8*J.z)*smoothstep(.04,.12,p.y-ground(p.xz));
+ }
+ else if(k==42){map(p);m.alb=vec3(.88,.9,.93);m.metal=1.;m.rough=.035;m.emi=vec3(.5,.4,.25)*pipeNote*pipeNote*.35;}
+ else if(k==43){float f=vn(vec2(p.x*2.,p.y*30.));m.alb=vec3(.1,.04,.016)*(.6+.8*f);m.rough=.3;}
+ else m.emi=lightCol(k-18);
+ return m;
+}
+
+// ---- lighting ------------------------------------------------------------------------
+float ggx(float NoL,float NoV,float NoH,float a){ // D * Smith height-correlated visibility
+ float a2=a*a,d=NoH*NoH*(a2-1.)+1.;
+ float v=NoL*sqrt(NoV*NoV*(1.-a2)+a2)+NoV*sqrt(NoL*NoL*(1.-a2)+a2);
+ return a2/(3.14159*d*d)*.5/max(v,1e-5);
+}
+vec3 brdf(Mat m,vec3 F0,vec3 n,vec3 v,vec3 l,float a){
+ vec3 h=normalize(v+l);
+ float NoL=sat(dot(n,l)),NoV=sat(dot(n,v))+1e-4;
+ vec3 F=F0+(1.-F0)*pow(1.-sat(dot(v,h)),5.);
+ return ((1.-F)*(1.-m.metal)*m.alb/3.14159+F*ggx(NoL,NoV,sat(dot(n,h)),a))*NoL;
+}
+vec3 shaftVis(vec3 p){ // analytic occluders: cheap volumetric shadows
+ vec3 L=normalize(SUN[S]);
+ if(S==4){vec3 q=p+L*(8.-p.x)/L.x;float w=window_(q.y,q.z);return w>0.?w*hallGlass(q.y,q.z)*1.7:vec3(0);}
+ if(S==6){vec3 q=p+L*(10.-p.y)/L.y;return vec3(.15+2.2*caustic(q.xz*.75));}
+ if(S==8){float k=(4.95-p.x)/L.x;return k>0.?domGlass(p+L*k)*2.6:vec3(0);}
+ vec3 q=p+L*(7.-p.y)/L.y;
+ return vec3(smoothstep(.5,.66,vn(q.xz*.6+T*.03)*.75+vn(q.xz*2.1)*.25));
+}
+// direct + ambient diffuse. Specular environment is returned as weight kS so
+// the caller can either look it up in env() or trace a real reflection.
+vec3 shade(vec3 p,vec3 rd,vec3 n,Mat m,out vec3 kS){
+ vec3 v=-rd,L=normalize(SUN[S]);
+ float NoV=sat(dot(n,v)),a=max(m.rough*m.rough,.002);
+ vec3 F0=mix(vec3(.04),m.alb,m.metal);
+ if(m.film>0.) // thin-film interference
+  F0=mix(F0,.5+.5*cos(6.283*(NoV*1.6+m.film*.5+vec3(0,.33,.67))),m.film*.65);
+ float occ=ao(p,n);
+ vec3 c=m.emi;
+ vec3 sh=S==4||S==6||S==8?shaftVis(p+n*.02):vec3(1);
+ if(sh.r+sh.g+sh.b>0.&&(dot(n,L)>0.||m.sss>0.))sh*=shadow(p+n*.004,L,S==4?3.:S==8?4.:S==6?3.5:S==1?7.:12.);
+ c+=brdf(m,F0,n,v,L,a)*SUNC[S]*sh*3.;
+ // subsurface: back-lit transmission + wrap term
+ c+=m.sss*m.alb*(SUNC[S]*(pow(sat(dot(rd,L)),4.)*.6+sat(dot(n,L)*.5+.5)*.08)*(.3+.7*sh)+env(-n,1.)*.6)*occ;
+ if(S==1)c+=m.alb*vec3(.05,.35,.3)*sat(.6-n.y*.4)*occ*.5; // glow bounced off the flora
+ if(S==2)c+=m.alb*vec3(.5,.2,.3)*exp(-p.y*.5)*occ*.3;
+ if(S==4)c+=m.alb*vec3(1,.65,.4)*(.04+.14*sat(n.x))*occ;
+ if(S==8)c+=m.alb*(vec3(.09,.08,.11)+vec3(.12,.07,.04)*sat(n.x))*occ;
+ if(S==5)for(int i=0;i<3;i++){ // sphere area lights (representative point)
+  vec3 lv=lightPos(i)-p,r=reflect(rd,n),cr=dot(lv,r)*r-lv;
+  vec3 sp=lv+cr*sat(.35/length(cr));
+  float d2=dot(lv,lv);
+  vec3 l=normalize(sp);
+  float s2=i==0?shadow(p+n*.004,normalize(lv),length(lv)-1.):1.; // stop short of the light's own SDF
+  c+=brdf(m,F0,n,v,l,sat(a+.35/(2.*sqrt(d2))))*lightCol(i)*s2*5./(1.+d2);
+ }
+ // split-sum IBL, analytic environment BRDF (Karis)
+ vec4 r4=m.rough*vec4(-1,-.0275,-.572,.022)+vec4(1,.0425,1.04,-.04);
+ float a004=min(r4.x*r4.x,exp2(-9.28*NoV))*r4.x+r4.y;
+ vec2 ab=vec2(-1.04,1.04)*a004+r4.zw;
+ c+=m.alb*(1.-m.metal)*env(n,1.)*occ*1.5;
+ kS=(F0*ab.x+ab.y)*mix(occ,1.,sat(1.-m.rough*3.));
+ return c;
+}
+
+vec3 fogColor(vec3 rd){return env(normalize(vec3(rd.x,abs(rd.y)*.3+.02,rd.z)),.6);}
+
+vec3 atmosphere(vec3 c,vec3 ro,vec3 rd,float t,float jit){
+ vec3 L=normalize(SUN[S]);
+ if(S==6)c*=exp(-t*vec3(.11,.04,.025));       // water absorbs red first
+ if(S==1||S==4||S==6||S==8){
+  float tm=min(t,S==1?22.:S==4?30.:S==8?36.:24.),dt=tm/(S==6?20.:S==4?96.:40.),T_=1.;
+  vec3 acc=vec3(0);
+  float g=dot(rd,L),phase=.25+.75*pow(sat(g*.5+.5),5.);
+  for(int i=0;i<(S==6?20:S==4?96:40);i++){
+   vec3 p=ro+rd*(float(i)+jit)*dt;
+   float dens=S==1?.028+.16*exp(-max(p.y,0.)*1.4)*vn(p.xz*.4+vec2(T*.15,0)):S==4?.03:S==8?.011:.045;
+   vec3 in_=SUNC[S]*shaftVis(p)*(S==4?.25+.3*phase:phase)*(S==1?.9:S==4?1.1:S==8?.8:.45)+(S==1?vec3(.02,.09,.1):S==4?vec3(.025,.018,.015):S==8?vec3(.01,.008,.016):vec3(.004,.055,.09));
+   float tr=exp(-dens*dt);
+   acc+=T_*in_*(1.-tr);T_*=tr;
+  }
+  return c*T_+acc;
+ }
+ if(S==9)return c*exp(-max(length((ro+rd*min(t,40.)).xz)-8.,0.)*.2); // the pool fades into the dark
+ if(S==2){
+  float k=.09,y=abs(rd.y)<.001?(rd.y<0.?-.001:.001):rd.y,d=.022*exp(-k*ro.y)*(1.-exp(-k*y*t))/(k*y);
+  return mix(fogColor(rd),c,exp(-d));
+ }
+ if(S==5){ // closed-form single scattering of the point lights
+  for(int i=0;i<3;i++){
+   vec3 q=ro-lightPos(i);float b=dot(rd,q),h=sqrt(max(dot(q,q)-b*b,.01));
+   c+=lightCol(i)*.012*(atan((t+b)/h)-atan(b/h))/h;
+  }
+  vec3 q=ro-vec3(0,2.1,0);float b=dot(rd,q),h=sqrt(max(dot(q,q)-b*b,.02));
+  c+=vec3(2,.9,.5)*.02*(.3+2.*J.z)*(atan((t+b)/h)-atan(b/h))/h;
+  return mix(fogColor(rd),c,exp(-t*.008));
+ }
+ return c;
+}
+
+// particle field: one hashed grid per depth slice, analytically intersected
+vec3 sparks(vec3 ro,vec3 rd,float tmax){
+ vec3 c=vec3(0);
+ if(abs(rd.z)<.05)return c;
+ float sp=1.3,dir=sign(rd.z),k=floor(ro.z/sp)+(dir>0.?1.:0.);
+ for(int i=0;i<16;i++,k+=dir){
+  float t=(k*sp-ro.z)/rd.z;
+  if(t>tmax||t<0.)break;
+  vec2 x=(ro+rd*t).xy*1.4+vec2(sin(T*.4+k),T*.25+k*.37);
+  vec2 id=floor(x);float h=h21(id+k*7.1);
+  if(h>.82){
+   vec2 o=.5+.3*sin(T*(.5+h)+h*vec2(40,71));
+   float d=length(fract(x)-o)/1.4;
+   c+=(.5+.5*cos(h*30.+vec3(0,2,4)*(S==3?1.:.3)))*(S==1?vec3(.6,1.4,.7):S==6?vec3(.25,.45,.5):vec3(1.5))*.00012/(d*d+.00004*t)*exp(-t*.12);
+  }
+ }
+ return c;
+}
+
+// ---- scene 3: domain-warped emissive volume with particles -------------------------
+vec4 dream(vec3 ro,vec3 rd,float jit){
+ vec3 acc=vec3(0),camZ=ro;
+ float thr=1.,t=.1+jit*.08,first=0.;
+ for(int i=0;i<90&&thr>.02;i++){
+  vec3 p=ro+rd*t,w=p;
+  w.xy*=rot(p.z*.13+T*.07);
+  w+=.55*sin(w.yzx*1.3+T*.4);
+  w+=.25*sin(w.zxy*2.9-T*.3);
+  float g=abs(dot(sin(w*1.7),cos(w.zxy*1.7)))/1.7;
+  float hole=smoothstep(.45,1.3,length(p.xy-camZ.xy)); // keep the flight corridor clear
+  float dens=smoothstep(.07,.0,g)*hole;
+  if(dens>0.){
+   vec3 c=.5+.5*cos(6.283*(vec3(0,.33,.67)+p.z*.09+length(w.xy)*.28+w.x*.07));
+   float edge=smoothstep(.05,.0,abs(g-.06));
+   acc+=thr*(c*c*(.55+J.z*1.1)+edge*vec3(.5,.7,1.2)*.35)*dens*.17*exp(-t*.17);
+   thr*=1.-dens*.22;
+   if(first==0.&&thr<.6)first=t;
+  }
+  t+=clamp(g*.45,.04,.2)*(1.+t*.04);
+ }
+ acc+=sparks(ro,rd,20.)*thr;
+ return vec4(acc,first==0.?20.:first);
+}
+
+void main(){
+ vec2 res=floor(R.xy*Q.x);
+ vec2 uv=(gl_FragCoord.xy+J.xy)/res;
+ if(sceneAt(gl_FragCoord.xy/res,T)!=S)discard; // dissolve: the other program draws it
+ vec3 ro,ta;camera(S,T,ro,ta);
+ vec3 rd=rayDir(uv,basis(ro,ta),lens(S,T));
+ float jit=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584)))+Q.z*.618);
+ gJit=jit;
+ gPix=1.6/lens(S,T);gCam=ro;
+ if(S==6)fishSetup();
+ if(S==3){O=dream(ro,rd,jit);return;}
+
+ vec3 col=vec3(0),thr=vec3(1),o=ro,d=rd;
+ float fade=1.;
+ float primary=0.,far=S==0?8.:S==2?160.:S==6||S==7||S==9?40.:60.;
+ for(int bounce=0;bounce<2;bounce++){
+  vec2 h=march(o,d,far,bounce==0?(S==0?160:S==6?130:200):80);
+  float t=h.x;
+  if(bounce==0){if(S==9){float u=T-SEC*9.;fade=h.y==35.?smoothstep(30.,27.6,u):smoothstep(27.6,24.6,u);}primary=t;if(Q.y==2.){O=vec4(vec3(float(steps)/200.),t);return;}}
+  vec3 c,kS=vec3(0),n=vec3(0),p=o+d*t;float rough=1.;
+  if(h.y<.5){
+   if(S==6)c=surface(o,d,t);
+   else if(S==7){
+    vec3 bd=d;vec4 g4=vec4(0,0,0,1);
+    if(sphere(o-PC,d,PR)<0.)g4=gargantua(bd);                  // the planet is in the foreground
+    c=env(bd,.95);
+    vec3 g=bd*260.;c+=step(.99,h31(floor(g)))*smoothstep(.5,.1,length(fract(g)-.5))*2.5;
+    c=planet(o,d,c*g4.a+g4.rgb);
+   }
+   else if(S==9)c=vec3(0); // black darkness
+   else c=env(d,0.);
+   if(S==2){ // distant skyline + moving clouds
+    float cl=vn(d.xz/(abs(d.y)+.08)*2.+T*.02)*.65+vn(d.xz/(abs(d.y)+.08)*7.)*.35;
+    c=mix(c,vec3(.5,.18,.2)+SUNC[S]*pow(sat(dot(d,normalize(SUN[S]))),8.)*.3,smoothstep(.5,.8,cl)*sat(d.y*5.)*.7);
+   }
+   if(S==0)c+=vec3(.5,.2,.9)*pow(float(steps)/80.,2.)*(.25+J.z*.5); // fractal halo
+  }else{
+   n=normal(p,t);
+   gT=t;gRd=d;
+   Mat m=material(h.y,p,n);
+   if(Q.y==1.&&bounce==0){O=vec4(n*.5+.5,t);return;}
+   if(Q.y==3.&&bounce==0){O=vec4(vec3(ao(p,n)),t);return;}
+   c=shade(p,d,n,m,kS);rough=m.rough;
+  }
+  bool trace=bounce==0&&rough<.25&&S!=0&&max(kS.r,max(kS.g,kS.b))>.012;
+  if(h.y>.5&&!trace)c+=kS*env(reflect(d,n),rough);
+  // fog applies per segment, so reflections are fogged too
+  if(bounce==0)col+=atmosphere(c,o,d,t,jit);
+  else col+=thr*(S==2||S==5||S==6||S==9?atmosphere(c,o,d,t,jit):c);
+  if(!trace)break;
+  thr=kS*(1.-smoothstep(.1,.25,rough));
+  col+=kS*env(reflect(d,n),rough)*smoothstep(.1,.25,rough);
+  o=p+n*.008;d=reflect(d,n);
+ }
+ if(S==6){vec4 jl=jellies(ro,rd,primary,jit);col=col*jl.a+jl.rgb;}
+ if(S==1||S==6)col+=sparks(ro,rd,primary);
+ O=vec4(clamp(col*fade,0.,1e3),primary); // keep glints inside half-float range
+}

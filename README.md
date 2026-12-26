@@ -1,0 +1,128 @@
+# demo: a 64K intro
+
+Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
+`demo.exe` is **40,960 bytes**, built with plain MSVC and no packer.
+
+| No. | Time | Scene | Shows |
+|-----|------|-------|-------|
+| 1 | 0:00 | Genesis | Animated Mandelbulb, ending on a slow zoom into it |
+| 2 | 0:30 | Grove | Mushroom forest in three sizes, water, god rays, spores |
+| 3 | 1:00 | Reef | Translucent moon jellyfish; clownfish, blue tang, Moorish idol, emperor angelfish, lionfish |
+| 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks |
+| 5 | 2:00 | Orbit | Station, ringed gas giant and a lensing black hole |
+| 6 | 2:30 | Dream | Domain-warped gyroid volume, particle layers, video feedback |
+| 7 | 3:00 | Hall | Arched windows with matching light beams, marble, Menger sponge |
+| 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
+| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ that shakes with its notes |
+| 10 | 4:30 | Pinke Geilheit | The title rises from pink liquid metal; grand finale |
+| | 5:00 | Credit | (c) Grownz, 2026, then black and exit |
+
+## Run
+
+    demo.exe        fullscreen, Esc quits
+    demo.exe -w     1280x720 window
+
+Needs OpenGL 4.5. A pink bar shows while 13 shaders compile (about 12 s on the
+first launch here, a few seconds once the driver has cached them).
+
+## Build
+
+Windows (Visual Studio 2022 C++ tools and Python 3):
+
+    .\build.bat            demo.exe
+    .\build.bat debug      demo_debug.exe
+
+Debug build keys: Space pauses, Left/Right seek 5 s, `D` jumps to the next scene, `1` normals, `2` march steps, `3` ambient occlusion,
+`0` final image. `demo_debug.exe -shot` (add `-hd` for 1080p) writes 13 stills, frame timings and `music.wav`;
+add `-t=250` to render only that second. `-f=298` starts playback at that second.
+
+Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`. The full Linux program has not
+been compiled or run; only `synth.h` was compiled and run under WSL.
+
+### Packing
+
+Not needed: the limit is 65,536 bytes. To shrink further, link the same object file with
+[Crinkler](https://github.com/runestubbe/Crinkler) in place of `link` (not installed or tested here):
+
+    crinkler /ENTRY:entry /SUBSYSTEM:WINDOWS /COMPMODE:SLOW /OUT:demo.exe build\demo.obj kernel32.lib user32.lib gdi32.lib opengl32.lib winmm.lib cabinet.lib
+
+## Rendering
+
+- **Three fragment-shader passes**, each a `glRects` call: scene, temporal resolve, post. No meshes,
+  vertex buffers or vertex shaders.
+- **One program per scene**, compiled from the same source with a `#define`, so the compiler strips the
+  other scenes. This cut scene cost by roughly 30 to 75 % with identical images.
+- **Over-relaxed sphere tracing** with a safe fallback and distance-relative hit epsilon. Acceleration is per scene: bounding spheres
+  (fractals), domain repetition with cell-edge clamping (forest, city), and one scene per pixel.
+  It is not a general SDF BVH.
+- **Material model:** metallic/roughness, GGX with height-correlated Smith visibility, Schlick Fresnel,
+  analytic split-sum image lighting from a procedural sky,
+  procedural masonry relief, interior-mapped city windows, thin-film tint, back-lit subsurface term.
+  Sphere area lights use the representative-point method.
+- **Lighting:** SDF soft shadows, 5-tap SDF ambient occlusion, one traced reflection bounce on smooth
+  surfaces. Volumetric shafts test an analytic occluder (window or canopy pattern) instead of marching
+  shadow rays, so stained glass colours both the beams and the pools of light. Point-light fog uses the closed-form in-scattering integral.
+- **Temporal:** Halton jitter, reprojection from the shader-side camera, Catmull-Rom history, neighbourhood clamp. It also
+  upsamples when the adaptive scale drops.
+- **Post:** camera motion blur and depth of field in one gather, mip-chain bloom, anamorphic streak,
+  chromatic aberration on the snare, ACES, per-scene grade, grain.
+- **Transitions:** the last bar of a scene dissolves into the next. Each pixel shades only one of the two.
+- **Title:** the lettering outlines are polygons, baked once into a 2D distance texture and extruded
+  with a ridged profile.
+
+## Performance
+
+GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 2 to 17 ms. The forest (17 ms) and reef (13 ms)
+are the heaviest. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
+when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled above that.
+
+## Audio
+
+`synth.h` renders all 306 s into memory before playback (48 kHz stereo).
+
+- Kick (swept sine), snare, Euclidean hi-hats, saw+sub bass through a state-variable filter, detuned
+  saw pad, FM bell arpeggio, PWM lead, pipe organ and tower bell, risers, impacts, wind, bubbles, drips.
+  Sawtooths are band-limited with PolyBLEP.
+- Sidechain ducking, ping-pong delay, Schroeder reverb (4 combs, 2 all-passes per side), soft clip.
+- Am-F-C-G, with a different arrangement for each scene.
+
+The sound card position is the master clock (the Linux version of this is uncompiled). The shader's kick and snare envelopes come from the same
+pattern functions that trigger the drums.
+
+## Making-of: size against quality
+
+- Cameras live in GLSL, so reprojection needs no matrix code or uploads.
+- One common shader chunk is passed to every program as the first source string.
+- No CRT: own sine, exp2 and PRNG; `memset`/`memcpy` are four lines.
+- `pack.py` strips comments and whitespace from the GLSL, then MSZIP-compresses it (54 KB to 21 KB). The
+  program unpacks it with `cabinet.dll`, part of Windows. Linux embeds it uncompressed.
+- Audio is precomputed, so there is no streaming thread or ring buffer on Windows.
+
+## Layout
+
+    src/common.glsl  uniforms, timeline, cameras
+    src/scene.frag   SDF scenes, materials, lighting, volumetrics
+    src/taa.frag     temporal resolve and feedback
+    src/post.frag    post stack
+    src/text.frag    title lettering
+    src/synth.h      music and sound effects
+    src/demo.h       GL setup and frame loop (portable)
+    src/main_win.c   Win32 host          src/main_linux.c  X11/ALSA host
+
+## References
+
+- Black hole: [James, von Tunzelmann, Franklin, Thorne (2015)](https://arxiv.org/abs/1502.03808), the Interstellar
+  renderer. Thin disk, no Doppler shift, as in the film. This version is a non-spinning (Schwarzschild) hole;
+  the film's images used spin 0.6.
+- Traffic: [The Fifth Element](https://theasc.com/articles/fantastic-voyage-creating-the-futurescape-for-the-fifth-element).
+- Fish: [Moorish idol](https://wikipedia.com/wiki/Moorish_idol),
+  [clownfish](https://www.floridamuseum.ufl.edu/discover-fish/species-profiles/clown-anemonefish/).
+  Scale: 1 unit = 25 cm.
+- Organ: [Hildesheim cathedral organ](https://www.dom-hildesheim.de/en/music/the-cathedral-organ/external-appearance-of-the-cathedral-organs/).
+- Glass: [Richter's Cologne window](https://publicdelivery.org/gerhard-richter-cathedral/),
+  [Chartres](https://www.worldhistory.org/article/1277/the-stained-glass-windows-of-chartres-cathedral/).
+
+## Not done
+
+No rasterised or meshlet geometry, multiple importance sampling, SSGI or voxel cone tracing, clearcoat or
+anisotropy, per-object motion blur, FXAA/SMAA fallback, or Linux fullscreen.

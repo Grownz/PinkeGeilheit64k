@@ -1,0 +1,241 @@
+// Procedural soundtrack: 128 BPM, A minor, 160 bars = 300 s. No samples, no libm.
+// The same pattern functions drive the audio AND the visual envelopes (one clock).
+#define SR 48000
+#define SPS 5625              // samples per 16th note (exact at 128 BPM)
+#define SECT 256              // steps per section (16 bars = 30 s)
+#define NSTEPS (10*SECT)
+#define NSAMP (NSTEPS*SPS+6*SR)   // tail: the last chord rings over the credits (steps run on past NSTEPS)
+
+static float frc(float x){ x-=(float)(int)x; return x<0?x+1:x; }
+static float sn(float x){ // sin(2*pi*x), parabola + one refinement (~0.1% error)
+    x=frc(x+.5f)-.5f; float y=8*x-16*x*(x<0?-x:x);
+    return .225f*(y*(y<0?-y:y)-y)+y;
+}
+static float ex2(float x){ // 2^x
+    if(x<-60) return 0;
+    int i=(int)x; if(x<i) i--; float f=x-i;
+    union{float f;int i;}u; u.i=(i+127)<<23;
+    return u.f*(1+f*(.6958f+f*(.2262f+f*.0780f)));
+}
+#define EXP(x) ex2((x)*1.442695f)
+static float hz(int n){ return 440*ex2((n-69)/12.f); }
+static float saw(float p,float dt){ // PolyBLEP: smooth the wrap over one sample
+    p=frc(p); float v=2*p-1;
+    if(p<dt){ float t=p/dt; v-=t+t-t*t-1; }
+    else if(p>1-dt){ float t=(p-1)/dt; v-=t*t+t+t+1; }
+    return v;
+}
+static unsigned seed=1;
+static float noise(void){ seed=seed*1664525u+1013904223u; return (int)seed*(1.f/2147483648.f); }
+
+// arrangement per 30 s slot; numbers match the shader's scene ids
+static const int STYLE[10]={0,1,6,2,7,3,4,5,8,9};
+static int kickOn(int i){
+    if(i<0||i>=NSTEPS) return 0;
+    int s=STYLE[i/SECT],b=i/16%16,t=i%16;
+    if(b==15&&t>=8) return 0;                  // breath before the drop
+    if(s==0) return b>=8&&t%8==0;
+    if(s==1) return t==0||t==8||(t==11&&(b&1));
+    if(s==3) return b>=12&&t%4==0;
+    if(s==4) return t==0||t==10;
+    if(s==6) return t==0&&!(b&1);
+    if(s==7) return b>=4&&t%4==0;
+    if(s==8) return 0;                         // no drums in church
+    if(s==9) return b>=2&&t%(b<14?4:b<15?8:16)==0&&!(b==11&&t>=8); // breath before the peak, then thinning
+    return t%4==0&&!(s==5&&b>=14);
+}
+static int snareOn(int i){
+    if(i<0||i>=NSTEPS) return 0;
+    int s=STYLE[i/SECT],b=i/16%16,t=i%16;
+    if(s==7) return b>=8&&t==12;
+    if(s==9) return b==11?t>=8||!(t&1):b>=4&&b<14&&(t==4||t==12); // roll into the peak
+    if(s==1) return b>=8&&t==12;
+    if(s==2||s==5) return (t==4||t==12)&&!(s==5&&b>=14);
+    if(s==3) return b==14?!(t&1):b==15;        // snare roll into the cathedral
+    if(s==4) return t==8;
+    return 0;
+}
+// envelope of the last hit at time t: the visual side of the beat clock
+static float envAt(double t,int snare){
+    double st=t*SR/SPS; int i=(int)st;
+    for(int k=0;k<32;k++) if(snare?snareOn(i-k):kickOn(i-k))
+        return EXP(-(float)((st-(i-k))*SPS/SR)*8);
+    return 0;
+}
+
+static float dl[2][3*SPS], comb[2][4][1700], cdamp[2][4], ap[2][2][600];
+static void synth(short *out){
+    static const int chord[4]={57,53,48,55}, third[4]={3,4,4,4};   // Am F C G
+    static const int penta[5]={0,3,5,7,10};
+    static const signed char mel[32]={7,-1,9,-1,8,7,-1,5, 7,-1,-1,4,5,-1,7,-1,
+                                      10,-1,9,8,-1,7,-1,9, 8,-1,7,-1,5,4,2,-1};
+    // finale: the lead's motif lifted to the tonic (2 bars of 8ths), then its closing fall
+    // E D A G in half notes; where the loop always hung on D it now resolves to A
+    static const signed char fin[21]={10,-1,11,-1,10,9,-1,8, 10,-1,-1,6,7,-1,10,-1, 8,7,5,4, 5};
+    static const int clen[4]={1557,1617,1491,1422}, alen[2]={225,556};
+    int tk=1<<24,tsn=1<<24,th=1<<24,open=0;
+    float bph=0,blp=0,bbp=0,pad1[2]={0},pad2[2]={0},wl=0,wb=0,pn=0,sp=0;
+    for(int i=0;i<NSAMP;i++){
+        int tail=i>=NSTEPS*SPS,step=i/SPS,off=i%SPS,sec=tail?9:step/SECT,s=STYLE[sec],b=step/16-sec*16,t=step%16;
+        int fast=s==9&&b>=8,coda=s==9&&b>=14;        // finale: the chord loop at double speed, then long notes
+        int ch=tail?0:(step/(fast?16:32))&3,root=chord[ch],maj=third[ch];
+        float ts=off/(float)SR, tg=i/(float)SR;
+        float u=(i%(SECT*SPS))/(float)SR;            // seconds into section
+        int left=tail?SR:(8-(step&7))*SPS-off;       // coda notes last 8 steps, the final one rings
+        float ca=tail?u:((step&7)*SPS+off)/(float)SR, rel=left<960?left/960.f:1;
+        static const int hk[10]={0,5,11,0,7,13,0,9,0,13};
+        if(!off){
+            if(kickOn(step)||step==NSTEPS) tk=0;
+            if(snareOn(step)) tsn=0;
+            if(!coda&&((t*hk[s])%16<hk[s]||(s==3&&b>=8&&!(t&1)))){ th=0; open=(s==2||s==5||s==9)&&t%4==2; }
+        }
+        float k=tk/(float)SR,sq=tsn/(float)SR,h=th/(float)SR;
+        float n=noise(),hp=n-pn; pn=n;
+        float drums=0,L,R,send=0,rsend=0;
+        // drums
+        if(k<.6f) drums+=sn(46*k+3.2f*(1-EXP(-32*k)))*EXP(-7*k)*1.05f+hp*EXP(-400*k)*.15f;
+        float snr=0;
+        if(sq<.5f) snr=(hp*.6f+n*.25f)*EXP(-17*sq)*.45f+sn(185*sq)*EXP(-28*sq)*.35f;
+        drums+=snr; rsend+=snr*.5f;
+        float hat=hp*EXP(-(open?13:65)*h)*(open?.09f:.13f);
+        float duck=1-.7f*EXP(-9*k);
+        L=drums+hat*.8f; R=drums+hat*1.1f;
+        // bass: saw + sub through a resonant state-variable lowpass
+        {
+            int on=s==1||s==2||s==4||s==5||s==7||(s==9&&b>=2)||(s==3&&b>=8)||(s==0&&b>=12);
+            int oct=((0x8888>>t)&1&!coda)*12;
+            float f=hz(root-24+oct);
+            bph=frc(bph+f/SR);
+            float cut=.018f+.11f*EXP(-(coda?ca*3:ts*22))*(s==5?1.5f:1);
+            float in=saw(bph,f/SR)*.8f+sn(bph)*.5f;
+            blp+=cut*bbp; float hi=in-blp-.45f*bbp; bbp+=cut*hi;
+            float gate=((0xdbdb>>t)&1)?EXP(-ts*(s==4?3.f:9.f))*(SPS-off<96?(SPS-off)/96.f:1):0; // 2 ms release
+            if(coda) gate=EXP(-ca*(tail?.35f:1.4f))*rel*(ca<.004f?ca*250:1);
+            float v=blp*gate*on*duck*(s==3?.2f:.33f);
+            L+=v; R+=v;
+        }
+        // pad: detuned saws, one voice set per ear
+        {
+            int on=!(s==2&&b<8);
+            float age=(i%(32*SPS))/(float)SR, amp=(age<.6f?age/.6f:1)*(age>3.4f?(3.75f-age)/.35f:1);
+            if(fast){ // one chord a bar, brighter up to the peak; the last one blooms and dies away
+                age=tail?u:(i%(16*SPS))/(float)SR;
+                amp=(age<.1f?age*10:1)*(tail?2.2f*EXP(-.2f*age):(age>1.775f?(1.875f-age)*10:1)*(coda?1.2f:1.5f));
+            }
+            int nt[4]={root-12,root+maj,root+7,root+(tail?12:14)};   // the ninth settles onto the octave
+            float x[2]={0,0};
+            for(int v=0;v<4;v++){
+                float f=hz(nt[v]);
+                // phase from integer arithmetic keeps precision over long times
+                float p=(float)((double)i*f/SR - (int)((double)i*f/SR));
+                x[0]+=saw(p+tg*.31f*(v+1)*.5f,f/SR);
+                x[1]+=saw(p-tg*.27f*(v+1)*.5f+.3f,f/SR);
+            }
+            float cut=.03f+.05f*(.5f+.5f*sn(tg*.0666f))+(s==3?b*.006f:tail?.12f*EXP(-age):fast&&!coda?(b-7)*.012f:0);
+            for(int c=0;c<2;c++){
+                pad1[c]+=cut*(x[c]-pad1[c]); pad2[c]+=cut*(pad1[c]-pad2[c]);
+            }
+            float g=amp*on*duck*.11f;
+            L+=pad2[0]*g; R+=pad2[1]*g; rsend+=(pad2[0]+pad2[1])*g*.5f;
+        }
+        // FM bell arpeggio
+        {
+            int on=(s==0&&b>=4)||s==2||s==3||s==4||s==6||s==7||(s==5&&b<14)||(s==9&&step<NSTEPS+24);  // last bell: high A
+            int every=(s==0||s==4||s==6||coda)?4:2, ph=step%every;
+            float a=(ph*SPS+off)/(float)SR;
+            int idx=(step/every*3)%8;
+            int tone[4]={0,maj,7,12};
+            float f=hz(root+12+tone[idx&3]+(idx>3?12:0));
+            float v=on?sn(f*a+sn(f*3.01f*a)*.35f*EXP(-a*8))*EXP(-a*9)*(a<.002f?a*500:1)*.14f:0;
+            float pan=.5f+.4f*sn(step/every*.26f);
+            L+=v*(1-pan); R+=v*pan; send+=v*.6f; rsend+=v*.4f;
+        }
+        // lead melody (climax sections)
+        {
+            int fs=step-(9*SECT+192), m=s==9&&b>=12?fin[tail?20:coda?16+(fs-32)/8:fs/2]:mel[(step/2)&31];
+            int on=(s==2&&b>=8)||(s==5&&b<14)||(s==7&&b>=8)||(s==9&&b>=4);
+            if(on&&m>=0) for(int v2=0;v2<=fast;v2++,m-=2){   // finale: a second voice two scale steps below
+                float a=coda?ca:((step&1)*SPS+off)/(float)SR;
+                float f=hz(69+penta[m%5]+12*(m/5)-12);
+                float ph=f*a+sn(5.5f*a)*.12f*(a<.25f?a:.25f)*8;
+                float v=(saw(ph,f/SR)-saw(ph+.5f+.2f*sn(tg*.4f),f/SR)+saw(ph*1.005f,f/SR)*.5f)*(a<.01f?a*100:1)*EXP(-a*(tail?.45f:coda?1.6f:5))*(coda?rel:1)*(fast&&!v2?.18f:.09f);
+                L+=v*duck; R+=v*duck; send+=v; rsend+=v*.5f;
+            }
+        }
+        // risers into each section, boom on each downbeat
+        {
+            float w=0;
+            int pk=s==9&&b>=12&&!tail;                   // bar 12 is the peak: treated like a section downbeat
+            float bu=pk?u-22.5f:u;
+            if(sec<9?b>=14:b==10||b==11){ float r=(u-(sec<9?26.25f:18.75f))/3.75f;
+                float c=.02f+.35f*r*r; wl+=c*wb; float hi=n-wl-.3f*wb; wb+=c*hi; w=wb*r*r*.22f; }
+            if(s==1) { sp+=.02f*(n-sp); w+=sp*.12f*(1+sn(tg*.11f)); }        // forest wind
+            if(s==6){ // bubbles: short upward chirps on a hashed grid
+                unsigned hb=(unsigned)(step*2654435761u);
+                if(!(hb>>30)) w+=sn((500+(hb>>8&1023))*ts*(1+4*ts))*EXP(-38*ts)*(ts<.004f?ts*250:1)*.09f;
+            }
+            if(s==9&&b<6&&!(step&3)) w+=sn(520*ts*(1+9*ts)+sn(tg*7)*2)*EXP(-22*ts)*.05f; // drips
+            float boom=0;
+            if(sec>0&&bu<3) boom=sn(38*bu+2*(1-EXP(-6*bu)))*EXP(-1.6f*bu)*.6f+n*EXP(-5*bu)*.12f;
+            if(pk||tail) w+=hp*EXP(-1.8f*bu)*.12f;       // crash
+            L+=w+boom; R+=w*.8f+boom; rsend+=w+boom*.25f;
+        }
+        if(s==8){ // pipe organ (additive ranks) and a tower bell every other bar
+            static const float rank[5]={1,2,3,4,6}, amp[5]={1,.55f,.32f,.25f,.1f};
+            float age=(i%(32*SPS))/(float)SR, env=(age<.25f?age*4:1)*(age>3.5f?(3.75f-age)*4:1);
+            int nt[4]={root-12,root,root+maj,root+7};
+            float o=0;
+            for(int v=0;v<4;v++){
+                double f=hz(nt[v]);
+                for(int r=0;r<5;r++){ double c=i*f*rank[r]/SR; o+=sn((float)(c-(int)c))*amp[r]; }
+            }
+            o*=env*.05f*(1+.06f*sn(tg*5.3f));
+            {   // melody, one note per beat; the shader's MEL table is identical
+                static const signed char mel2[32]={4,4,2,4,7,6,4,2, 5,5,4,2,5,7,5,4, 4,4,6,7,9,7,6,4, 6,6,8,6,3,4,6,1};
+                static const int minor[7]={0,2,3,5,7,8,10};
+                int d=mel2[(step/4)&31];
+                double f=hz(69+minor[d%7]+12*(d/7));
+                float a=((step%4)*SPS+off)/(float)SR, rel=(4*SPS-(step%4)*SPS-off)/2400.f;
+                float e=(a<.04f?a*25:1)*(rel<1?rel:1), m=0;
+                for(int r=0;r<4;r++){ double c=i*f*(r+1)/SR; m+=sn((float)(c-(int)c))*amp[r]; }
+                o+=m*e*.075f;
+            }
+            L+=o; R+=o; rsend+=o*1.4f;
+            float a=((step%32)*SPS+off)/(float)SR, bf=hz(root+12);
+            float bell=(sn(bf*a)+sn(bf*2.76f*a)*.5f*EXP(-a)+sn(bf*5.4f*a)*.25f*EXP(-3*a))*EXP(-1.1f*a)*(a<.003f?a*333:1)*.09f;
+            L+=bell*.7f; R+=bell; rsend+=bell;
+        }
+        // ping-pong delay (dotted 8th)
+        {
+            int p=i%(3*SPS);
+            float a=dl[0][p],c=dl[1][p];
+            dl[0][p]=send+c*.45f; dl[1][p]=a*.45f;
+            L+=a*.55f; R+=c*.55f;
+        }
+        // Schroeder reverb: 4 damped combs + 2 allpasses per ear
+        for(int c=0;c<2;c++){
+            float y=0;
+            for(int v=0;v<4;v++){
+                int p=i%(clen[v]+c*31);
+                float d=comb[c][v][p];
+                cdamp[c][v]+=.6f*(d-cdamp[c][v]);
+                comb[c][v][p]=rsend*.22f+cdamp[c][v]*.86f;
+                y+=d;
+            }
+            for(int v=0;v<2;v++){
+                int p=i%(alen[v]+c*17);
+                float d=ap[c][v][p];
+                ap[c][v][p]=y+d*.5f; y=d-y*.5f;
+            }
+            if(c) R+=y*.32f; else L+=y*.32f;
+        }
+        if(s==9){ float g=b<8?.72f:b<12?.72f+.28f*(u-15)/7.5f:1; L*=g; R*=g; }
+        // master: fade + soft clip
+        float fade=tg<2?tg/2:1; if(tg>NSAMP/(float)SR-3.5f) fade=(NSAMP/(float)SR-tg)/3.5f;
+        L*=fade*.95f; R*=fade*.95f;
+        L/=1+(L<0?-L:L)*.55f; R/=1+(R<0?-R:R)*.55f;
+        out[2*i]=(short)(L*(L>1.f||L<-1.f?0:30000)+(L>1.f?30000:L<-1.f?-30000:0));
+        out[2*i+1]=(short)(R*(R>1.f||R<-1.f?0:30000)+(R>1.f?30000:R<-1.f?-30000:0));
+        tk++; tsn++; th++;
+    }
+}

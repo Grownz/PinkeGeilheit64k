@@ -1,0 +1,67 @@
+// Linux host: X11 + GLX + ALSA. ESC quits.
+#define _GNU_SOURCE
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+#include <GL/gl.h>
+#include <GL/glx.h>
+#include <alsa/asoundlib.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
+static void fatal(const char *m){ fprintf(stderr,"%s\n",m); exit(1); }
+static void *getProc(const char *n){ return (void*)glXGetProcAddress((const GLubyte*)n); }
+
+static void progress(int i){ (void)i; }
+#include "synth.h"
+#include "demo.h"
+
+static short pcm[NSAMP*2];
+static snd_pcm_t *snd;
+static volatile int heard; // samples that have left the sound card: the master clock
+static void *audio(void *unused){
+    for(int i=0;i<NSAMP;){
+        snd_pcm_sframes_t n=snd_pcm_writei(snd,pcm+2*i,NSAMP-i<1024?NSAMP-i:1024);
+        if(n<0){ if(snd_pcm_recover(snd,(int)n,1)<0) break; continue; }
+        i+=(int)n;
+        snd_pcm_sframes_t d; if(!snd_pcm_delay(snd,&d)) heard=i-(int)d;
+    }
+    return unused;
+}
+static double now(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9; }
+
+int main(void){
+    Display *d=XOpenDisplay(0); if(!d) fatal("no display");
+    int w=1280,h=720,attr[]={GLX_RGBA,GLX_DOUBLEBUFFER,None};
+    XVisualInfo *v=glXChooseVisual(d,DefaultScreen(d),attr); if(!v) fatal("no GL visual");
+    XSetWindowAttributes a={0};
+    a.colormap=XCreateColormap(d,RootWindow(d,v->screen),v->visual,AllocNone);
+    a.event_mask=KeyPressMask;
+    Window win=XCreateWindow(d,RootWindow(d,v->screen),0,0,w,h,0,v->depth,InputOutput,v->visual,CWColormap|CWEventMask,&a);
+    XMapWindow(d,win);
+    glXMakeCurrent(d,win,glXCreateContext(d,v,0,True));
+    initGL(w,h);
+    synth(pcm);
+    int sound=snd_pcm_open(&snd,"default",SND_PCM_STREAM_PLAYBACK,0)>=0 &&
+        snd_pcm_set_params(snd,SND_PCM_FORMAT_S16_LE,SND_PCM_ACCESS_RW_INTERLEAVED,2,SR,1,50000)>=0;
+    pthread_t th; if(sound) pthread_create(&th,0,audio,0);
+    double start=now(),t=0;
+    while(t<NSAMP/(double)SR){
+        while(XPending(d)){
+            XEvent e; XNextEvent(d,&e);
+            if(e.type==KeyPress && XLookupKeysym(&e.xkey,0)==XK_Escape) return 0;
+        }
+        t=now()-start;
+        if(sound&&heard>0){ // QPC-style smoothing against the card position
+            double a=heard/(double)SR;
+            if(t-a>.04||a-t>.04){ start=now()-a; t=a; } else start+=(t-a)*.02;
+        }
+        frame(t);
+        glXSwapBuffers(d,win);
+    }
+    return 0;
+}

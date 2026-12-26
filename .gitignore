@@ -1,0 +1,9 @@
+build/
+*.exe
+music.wav
+*.bmp
+*.png
+error.log
+timing.txt
+src/shaders.h
+.claude/
