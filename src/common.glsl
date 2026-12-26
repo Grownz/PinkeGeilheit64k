@@ -40,8 +40,8 @@ void camera(int s,float t,out vec3 ro,out vec3 ta){
   ro=vec3(sin(a)*r,1.6+1.8*sin(u*.11),-cos(a)*r);ta=vec3(-.8,1.3,0);}
  else if(s==8){float k=smoothstep(8.,29.,u);ro=vec3(sin(u*.14)*1.6*(1.-.7*k),2.2+2.2*k,1.+u*1.18);
   ta=ro+vec3(sin(u*.09)*.25*(1.-k),.2+.25*k,1);}
- else if(s==9){float a=.5*sin(u*.13)*(1.-smoothstep(17.,27.,u)),k=smoothstep(1.,18.,u),r=mix(5.6,7.7,k);
-  ro=vec3(sin(a)*r,mix(.9,3.,k),cos(a)*r);ta=vec3(0,mix(.5,2.3,smoothstep(3.,18.,u)),0);}
+ else if(s==9){float a=.5*sin(u*.13)*(1.-smoothstep(17.,27.,u)),k=smoothstep(1.,18.,u),r=mix(5.6,8.4,k);
+  ro=vec3(sin(a)*r,mix(.9,3.3,k),cos(a)*r);ta=vec3(0,mix(.5,3.1,smoothstep(3.,18.,u)),0);}
  else{float a=u*.17-.1*max(u-16.,0.),r=7.5+1.8*sin(u*.23);ro=vec3(cos(a)*r,2.7+1.5*sin(u*.31),sin(a)*r);ta=vec3(0,mix(1.8,2.1,smoothstep(14.,26.,u)),0);}
 }
 mat3 basis(vec3 ro,vec3 ta){vec3 w=normalize(ta-ro),u=normalize(cross(w,vec3(0,1,0)));return mat3(u,cross(u,w),w);}

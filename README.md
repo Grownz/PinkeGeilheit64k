@@ -13,8 +13,8 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
 | 6 | 2:30 | Dream | Domain-warped gyroid volume, particle layers, video feedback |
 | 7 | 3:00 | Hall | Arched windows with matching light beams, marble, Menger sponge |
 | 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
-| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ that shakes with its notes |
-| 10 | 4:30 | Pinke Geilheit | The title rises from pink liquid metal; grand finale |
+| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes |
+| 10 | 4:30 | Pinke Geilheit | The title rises letter by letter from pink liquid metal, dripping; grand finale |
 | | 5:00 | Credit | (c) Grownz, 2026, then black and exit |
 
 ## Run

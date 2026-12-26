@@ -72,6 +72,22 @@ static void synth(short *out){
     // finale: the lead's motif lifted to the tonic (2 bars of 8ths), then its closing fall
     // E D A G in half notes; where the loop always hung on D it now resolves to A
     static const signed char fin[21]={10,-1,11,-1,10,9,-1,8, 10,-1,-1,6,7,-1,10,-1, 8,7,5,4, 5};
+    // cathedral: our tune (E..A G E C, F..A F E, E..C A G E, G..D E G# B) in the manner of
+    // Bach's Air: long tied notes unfold over a bass in half notes. MIDI numbers, 0 = tied; per beat, bar by bar.
+    // The shader's MEL and CHORD tables are derived from these.
+    static const signed char part[3][64]={
+        {33,0,45,0, 43,0,31,0, 29,0,41,0, 38,0,35,0, 36,0,48,0, 45,0,42,0, 43,0,31,0, 32,0,28,0,      // pedal, sounds at 16'
+         33,0,45,0, 44,0,43,0, 41,0,29,0, 38,36,35,31, 36,0,48,0, 45,43,42,38, 43,0,41,0, 40,0,28,0},
+        {64,0,0,0, 60,0,0,0, 57,0,0,0, 62,0,0,0, 60,0,62,64, 0,0,62,0, 0,0,60,59, 0,0,62,0,           // tenor
+         60,0,0,0, 62,0,60,0, 57,0,60,57, 62,0,0,59, 60,0,62,64, 0,0,62,0, 0,0,57,0, 59,0,0,0},
+        {72,0,71,69, 0,0,67,0, 0,65,0,67, 69,0,67,0, 0,0,0,0, 69,71,72,0, 71,0,67,0, 64,0,68,0,       // alto
+         69,0,64,0, 0,0,0,0, 60,0,65,67, 69,0,67,0, 0,0,0,0, 69,0,0,66, 67,0,62,0, 64,0,0,0}};
+    static const signed char air[128]={   // melody in 8ths; negative = starts on its upper neighbour (a run of them is a trill)
+        76,0,0,0,0,0,0,0, 0,0,81,79,76,74,72,76, -77,0,0,0,0,0,0,0, 0,0,81,79,77,76,74,77,
+        0,0,76,0,0,0,79,81, -84,0,83,84,81,0,0,0, 0,0,79,0,0,81,83,79, 74,0,76,80,-83,-83,-83,81,
+        81,0,0,0,0,0,83,84, 83,0,86,84,82,79,84,76, 77,0,0,0,79,77,76,77, 0,0,81,79,77,76,74,77,
+        0,0,76,79,-84,0,0,0, 0,0,88,86,84,83,81,84, 0,0,83,79,81,0,83,81, 0,0,80,0,74,76,80,83};
+    float oph[4]={0},olv[4]={0},odt[4]={0}; int ont[4]={0},oag[4]={0};   // organ voices: phase, level, increment, note, age
     static const int clen[4]={1557,1617,1491,1422}, alen[2]={225,556};
     int tk=1<<24,tsn=1<<24,th=1<<24,open=0;
     float bph=0,blp=0,bbp=0,pad1[2]={0},pad2[2]={0},wl=0,wb=0,pn=0,sp=0;
@@ -114,10 +130,21 @@ static void synth(short *out){
             float v=blp*gate*on*duck*(s==3?.2f:.33f);
             L+=v; R+=v;
         }
+        if(s==8) for(int v=0;v<4;v++){   // organ voices: phases run on, so note changes are slurred
+            int g=v<3?4:2,q=(step&255)/g,m=v<3?part[v][q]:air[q],nx=v<3?part[v][(q+1)&63]:air[(q+1)&127];
+            if(!off&&step%g==0&&m){ ont[v]=m; oag[v]=0; }
+            int nn=ont[v];
+            if(nn<0){ nn=-nn; if(oag[v]<SPS) nn+=2-(0x950>>nn%12&1); }     // a semitone above E F# G# B
+            float a=oag[v]++/(float)SR,lv=.85f+(a<1.8f?a*.15f:.27f);        // held notes swell
+            if(nx&&(nx>0||m>=0)&&(g-step%g)*SPS-off<1200) lv*=nx==m?.1f:.5f; // articulate the next onset
+            olv[v]+=.003f*(lv-olv[v]);
+            odt[v]=hz(nn)/SR*(v==3&&a>.4f?1+.0035f*(a<1.4f?a-.4f:1)*sn(tg*5.3f):1);
+            oph[v]=frc(oph[v]+odt[v]);
+        }
         // pad: detuned saws, one voice set per ear
         {
             int on=!(s==2&&b<8);
-            float age=(i%(32*SPS))/(float)SR, amp=(age<.6f?age/.6f:1)*(age>3.4f?(3.75f-age)/.35f:1);
+            float age=s==8?(u<3?u:u>27?u-26.25f:3):(i%(32*SPS))/(float)SR, amp=(age<.6f?age/.6f:1)*(age>3.4f?(3.75f-age)/.35f:1);
             if(fast){ // one chord a bar, brighter up to the peak; the last one blooms and dies away
                 age=tail?u:(i%(16*SPS))/(float)SR;
                 amp=(age<.1f?age*10:1)*(tail?2.2f*EXP(-.2f*age):(age>1.775f?(1.875f-age)*10:1)*(coda?1.2f:1.5f));
@@ -127,9 +154,10 @@ static void synth(short *out){
             for(int v=0;v<4;v++){
                 float f=hz(nt[v]);
                 // phase from integer arithmetic keeps precision over long times
-                float p=(float)((double)i*f/SR - (int)((double)i*f/SR));
-                x[0]+=saw(p+tg*.31f*(v+1)*.5f,f/SR);
-                x[1]+=saw(p-tg*.27f*(v+1)*.5f+.3f,f/SR);
+                float p=(float)((double)i*f/SR - (int)((double)i*f/SR)),lv=1;
+                if(s==8){ int k8=v?1:2; f=odt[v]*SR*k8; p=oph[v]*k8; lv=olv[v]; }   // in church the strings double the organ
+                x[0]+=saw(p+tg*.31f*(v+1)*.5f,f/SR)*lv;
+                x[1]+=saw(p-tg*.27f*(v+1)*.5f+.3f,f/SR)*lv;
             }
             float cut=.03f+.05f*(.5f+.5f*sn(tg*.0666f))+(s==3?b*.006f:tail?.12f*EXP(-age):fast&&!coda?(b-7)*.012f:0);
             for(int c=0;c<2;c++){
@@ -182,25 +210,14 @@ static void synth(short *out){
         }
         if(s==8){ // pipe organ (additive ranks) and a tower bell every other bar
             static const float rank[5]={1,2,3,4,6}, amp[5]={1,.55f,.32f,.25f,.1f};
-            float age=(i%(32*SPS))/(float)SR, env=(age<.25f?age*4:1)*(age>3.5f?(3.75f-age)*4:1);
-            int nt[4]={root-12,root,root+maj,root+7};
-            float o=0;
+            static const float gain[4]={.17f,.06f,.06f,.08f}, pan[4]={0,.25f,-.25f,0};   // pedal, tenor, alto, melody
+            float env=(u<.25f?u*4:1)*(u>29.75f?(30-u)*4:1);
             for(int v=0;v<4;v++){
-                double f=hz(nt[v]);
-                for(int r=0;r<5;r++){ double c=i*f*rank[r]/SR; o+=sn((float)(c-(int)c))*amp[r]; }
+                float x=0;
+                for(int r=0;r<5;r++) x+=sn(oph[v]*rank[r])*amp[r];
+                x*=olv[v]*env*gain[v];
+                L+=x*(1-pan[v]); R+=x*(1+pan[v]); rsend+=x*(v?1.4f:.35f);   // drier pedal: no mud in the tail
             }
-            o*=env*.05f*(1+.06f*sn(tg*5.3f));
-            {   // melody, one note per beat; the shader's MEL table is identical
-                static const signed char mel2[32]={4,4,2,4,7,6,4,2, 5,5,4,2,5,7,5,4, 4,4,6,7,9,7,6,4, 6,6,8,6,3,4,6,1};
-                static const int minor[7]={0,2,3,5,7,8,10};
-                int d=mel2[(step/4)&31];
-                double f=hz(69+minor[d%7]+12*(d/7));
-                float a=((step%4)*SPS+off)/(float)SR, rel=(4*SPS-(step%4)*SPS-off)/2400.f;
-                float e=(a<.04f?a*25:1)*(rel<1?rel:1), m=0;
-                for(int r=0;r<4;r++){ double c=i*f*(r+1)/SR; m+=sn((float)(c-(int)c))*amp[r]; }
-                o+=m*e*.075f;
-            }
-            L+=o; R+=o; rsend+=o*1.4f;
             float a=((step%32)*SPS+off)/(float)SR, bf=hz(root+12);
             float bell=(sn(bf*a)+sn(bf*2.76f*a)*.5f*EXP(-a)+sn(bf*5.4f*a)*.25f*EXP(-3*a))*EXP(-1.1f*a)*(a<.003f?a*333:1)*.09f;
             L+=bell*.7f; R+=bell; rsend+=bell;

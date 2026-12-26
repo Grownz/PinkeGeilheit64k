@@ -278,8 +278,10 @@ vec2 cathedral(vec3 p){
  float col=length(q)-.45-.035*abs(sin(ang*10.))-.2*smoothstep(.7,.3,p.y)-.2*smoothstep(4.6,5.2,p.y);
  U(res,max(col,p.y-5.4),11);
  float vault=6.2-length(vec2(p.x,max(p.y-5.,0.)*1.15));
- vault-=.22*smoothstep(.35,.2,abs(abs(zc)-3.))+.12*smoothstep(.2,.1,abs(abs(zc*1.6)-abs(p.x*.8)));
- U(res,max(vault,5.-p.y)*.8,11);
+ // ribs are solids of their own: a displaced surface this steep broke the distance bound and flickered
+ float shell=max(vault,5.-p.y)*.8;
+ float rib=max(min(abs(abs(zc)-3.)-.22,abs(abs(zc)-x*.48)*.9-.1),5.3-p.y); // above the ledge
+ U(res,min(shell,max(rib,shell-.17)),11);
  U(res,8.-x,12);
  U(res,box(vec3(x-6.6,p.y-5.25,p.z),vec3(1.5,.3,1e5)),11); // gallery ledge
  // suspended Menger sponge
@@ -658,16 +660,18 @@ vec3 domGlass(vec3 p){ // all windows, addressed by world position
 // Laid out like a cathedral case: a gallery, flats of pipes with conical feet and cut mouths,
 // flanked by taller towers. The heights follow a circle around the rose (centre y=13.2).
 // Melody and chords are the same tables synth.h plays: a pipe shakes while its note sounds.
-const int MEL[32]=int[](4,4,2,4,7,6,4,2, 5,5,4,2,5,7,5,4, 4,4,6,7,9,7,6,4, 6,6,8,6,3,4,6,1);
-const int CHORD[4]=int[](21,37,84,74);       // scale degrees of Am F C G as bit masks
+const int MEL[16]=int[](0xccccccc4,0x423460cc,0xddddddd5,0x534560dd,0x6ccc4dd,0x888021a2,0x610ee688,0x11164b3,0x21888880,0x42612391,0x5456ddd5,0x534560dd,0xaaa264dd,0x201234aa,0x18061aa,0x1643e688); // per 8th: scale degree, +8 = tied
+const int CHORD[16]=int[](0x11131515,0x44444545,0x61212161,0x4a4a0909,0x544c4444,0x2c2c1311,0x42444a4a,0x58585252,0x15150505,0x54545858,0x61242525,0x424a0d09,0x544c4444,0x28295111,0x29294848,0x12121212); // per beat: degrees of pedal, tenor, alto as bit masks
 float pipeNote; // how strongly the pipe being evaluated is sounding
 void organ(vec3 p,inout vec2 res){
  float id=clamp(floor(p.x/.42+.5),-11.,11.),x=id*.42,R_=3.95;
  float top=abs(x)<R_?13.2-sqrt(R_*R_-x*x):13.2+(abs(x)-R_)*1.1+.25*mod(abs(id),2.);
  int deg=int(mod(id+21.,7.));
- float beat=T*48000./5625.,step_=mod(beat,4.),amp=0.;
- if(deg==MEL[int(beat/4.)&31]%7)amp=exp(-step_*.45)*min(step_*8.,1.);
- if((CHORD[int(beat/32.)&3]>>deg&1)==1)amp+=.3;
+ float beat=T*48000./5625.,step_=mod(beat,2.),amp=0.;
+ int e=int(beat/2.)&127,m=MEL[e>>3]>>(e&7)*4&15;
+ if(deg==(m&7))amp=m>7?.41:exp(-step_*.45)*min(step_*8.,1.); // a tied note holds the level its attack decayed to
+ e=int(beat/4.)&63;
+ if((CHORD[e>>2]>>(e&3)*8+deg&1)==1)amp+=.3;
  float base=5.25,mouth=base+.85+.25*mod(abs(id),2.)*.4;
  vec3 q=vec3(p.x-x-sin(T*150.+id*2.3)*.028*amp,p.y,p.z-47.25);
  float rad=.168*(1.+.07*amp*sin(T*97.+id));
@@ -711,8 +715,8 @@ vec2 dom(vec3 p){
  U(res,max(5.-x,abs(p.y-6.3)-.15),31);                 // aisle roof
  float v=6.8-length(vec2(x+2.,max(p.y-13.,0.)));       // pointed vault with ribs
  float rib=min(min(abs(abs(zc)-x*.4167),abs(abs(zc)-2.)),x);
- v-=.16*smoothstep(.17,.07,rib);
- U(res,max(v,13.-p.y)*.85,31);
+ float shell=max(v,13.-p.y)*.85;               // ribs: separate solids, as in the hall
+ U(res,min(shell,max(rib*.9-.08,shell-.15)),31);
  U(res,48.-p.z,31);
  if(p.z>45.8&&abs(p.x)<5.6)organ(p,res);else res.x=min(res.x,max(45.9-p.z,abs(p.x)-5.5));
  if(p.y<1.6&&p.z<39.){ // pews
@@ -731,17 +735,56 @@ vec2 dom(vec3 p){
 }
 
 // ---- scene 9: pink liquid metal, the title rising out of it -------------------------
-float word(vec3 p,int row,float start){
+// every letter has its own offset: it rises along the italic slant (so the slanted slab that
+// holds it never changes), then keeps floating on its own. "Pinke" comes first.
+vec3 LO[13];
+float letterStart(int i){return i<5?3.+.7*float(i):8.6+.6*float(i-5);}
+void setLetters(){
  float u=T-SEC*9.;
- float up=smoothstep(start,start+9.,u-(p.x+5.)*.4);  // letters surface from left to right
- float wet=1.-up;
- vec2 q=vec2(p.x+sin(p.y*3.+T*2.)*.12*wet,p.y+wet*(row==0?6.8:3.3));
- vec2 size=vec2(10.4,7.2),uv=(q-vec2(-5.2,-.4))/size;
+ for(int i=0;i<13;i++){
+  float t=letterStart(i),amp=mix(.11,.03,smoothstep(14.,25.,u));
+  float y=(i<5?1.1:.9)-(i<5?5.9:3.6)*(1.-smoothstep(t,t+5.,u))+sin(u*2.1+float(i)*2.4)*amp;
+  LO[i]=vec3(.18*y,y,sin(u*1.3+float(i)*1.9)*amp*2.);
+ }
+}
+const float CUT[11]=float[](-2.19,-1.55,-.06,1.445,-2.83,-1.39,-.8,-.23,1.24,2.68,3.29);
+float word(vec3 p,int row){
+ float c=p.x-.18*(p.y-.15),lo=9.,hi=9.;
+ int i=row*5;
+ for(int k=row*4;k<4+row*7;k++){
+  if(c>CUT[k]){i++;lo=c-CUT[k];}else{hi=CUT[k]-c;break;}
+ }
+ float wet=1.-smoothstep(letterStart(i),letterStart(i)+6.,T-SEC*9.);
+ vec3 q=p-LO[i];
+ vec2 size=vec2(10.4,7.2),uv=(q.xy-vec2(-5.2,-.4))/size;
  vec2 t=textureLod(X,clamp(uv,0.,1.),0.).rg;
  float d=(row==0?t.r:t.g)+length((uv-clamp(uv,0.,1.))*size);
+ d=max(d,.046+.03*wet-min(lo,hi));                 // keep slivers of the neighbour out
  // chiselled profile: the faces rise to a ridge along each stroke
- float z=abs(p.z)-.14-min(max(-d,0.),.24)*.9;
- return max(d,z*.6)*.75-.015-.03*wet;
+ float z=abs(q.z)-.14-min(max(-d,0.),.24)*.9;
+ return min(max(d,z*.6)-.02-.03*wet,min(lo,hi)+.09)*.75; // neighbours start beyond the slab
+}
+// light oil: a tether to the pool while a letter emerges, then beads that sag, neck and fall
+const vec3 DR[17]=vec3[](vec3(-3.55,2.51,0),vec3(-1.46,2.51,1),vec3(-.86,2.51,2),vec3(.06,2.51,2),vec3(.65,2.51,3),
+ vec3(1.6,2.51,3),vec3(2.48,2.51,4),vec3(-4,.15,5),vec3(-3.1,.15,5),vec3(-2.1,.15,6),vec3(-1.1,.15,7),
+ vec3(-.52,.15,8),vec3(.05,.15,9),vec3(.95,.15,9),vec3(2,.15,10),vec3(2.95,.15,11),vec3(4,.15,12));
+float drips(vec3 p){
+ int j=0;float best=1e9;
+ for(int k=0;k<17;k++){float e=abs(p.x-DR[k].x-LO[int(DR[k].z)].x);if(e<best){best=e;j=k;}}
+ vec3 o=LO[int(DR[j].z)];
+ float y0=DR[j].y+o.y+.05,u=T-SEC*9.;
+ if(y0<.1)return 9.;
+ vec3 s=p-vec3(DR[j].x+o.x,0,o.z);
+ float d=9.,a=smoothstep(.2,1.8,y0),h=fract(float(j)*.618);
+ if(a<1.&&u<letterStart(int(DR[j].z))+5.)
+  d=length(s-vec3(0,clamp(s.y,0.,y0),0))-.11*(1.-a)*(1.-.65*sin(sat(s.y/y0)*3.14159))-.014;
+ float per=1.5+h,q=fract(u/per+h*7.),g=min(q/.6,1.),t=max(q-.6,0.)*per;
+ float len=(.08+.55*g*g)*max(1.-t*7.,0.);          // the filament, snapping back once it breaks
+ float yy=clamp(s.y,y0-len,y0),r=mix(.062,.022,g)*(1.-.35*sin(sat((y0-yy)/(len+.001))*3.14159));
+ d=min(d,length(s-vec3(0,yy,0))-r);
+ vec3 b=s-vec3(0,y0-.08-.55*g*g-.6*t-5.*t*t,0);    // the bead, then the falling drop
+ b.y/=1.25+t;
+ return smin(d,length(b)-(.055+.055*g),.05)*.8;
 }
 vec2 pinkPool(vec3 p){
  float u=T-SEC*9.;
@@ -749,15 +792,9 @@ vec2 pinkPool(vec3 p){
  float h=sin(p.x*1.4+T*1.6)*sin(p.z*1.8-T*1.1)*.07+sin(dot(p.xz,vec2(2.6,3.3))+T*2.1)*.022
         +sin(r*6.-T*5.)*.05*exp(-r*.3)*(.5+J.z);
  vec2 res=vec2((p.y-h)*.85,34);
- float l=min(word(p,0,6.),word(p,1,1.));
- // strands of liquid trail the upper word until they snap
- float k=floor(p.x/1.3+.5),pull=smoothstep(6.5,15.5,u-(k*1.3+5.)*.4);
- float neck=sin(pull*3.14159);
- if(neck>.01&&abs(k)<4.){
-  vec3 s=p-vec3(k*1.3,0,0);
-  s.y-=clamp(s.y,0.,pull*2.6);
-  l=smin(l,length(s)-.16*neck*neck*(1.-.6*sin(clamp(p.y/(pull*2.6+.01),0.,1.)*3.14159)),.3);
- }
+ // away from the title only its bounding box counts: the slab limits would stall the march there
+ float l=length(max(vec3(abs(p.x)-5.8,p.y-6.8,abs(p.z)-.7),0.))+.1;
+ if(l<.4)l=smin(min(word(p,0),word(p,1)),drips(p),.06);
  float k2=.1+.3*(1.-smoothstep(10.,24.,u));          // meniscus: gooey while emerging
  if(l<res.x)res.y=35.;
  res.x=smin(res.x,l,k2);
@@ -947,7 +984,7 @@ Mat material(float id,vec3 p,inout vec3 n){
  else if(k==35){ // letters: the artwork's hatching while wet, then solid mirror-polished pink
   float solid=smoothstep(12.,21.,T-SEC*9.);
   m.alb=mix(vec3(1,.16,.55),vec3(1,.24,.6),solid);m.metal=1.;m.rough=mix(.16,.035,solid);
-  float line=smoothstep(.25,.0,abs(fract(p.y*14.)-.5));
+  float line=smoothstep(.25,.0,abs(fract(p.y*14.+T*3.)-.5));
   m.emi=vec3(1,.04,.4)*(line*(.22+.5*J.z)*(1.-solid)+mix(.05,.11+.1*J.z,solid))*smoothstep(.0,.6,p.y);
   // a gentle pillow on the flat faces lets the studio lights slide across them
   n=normalize(n+vec3(sin(p.x*2.1+p.y*.8+T*.5),sin(p.y*2.6-p.x*.6-T*.35),0)*.16*solid);
@@ -1102,6 +1139,7 @@ void main(){
  vec2 res=floor(R.xy*Q.x);
  vec2 uv=(gl_FragCoord.xy+J.xy)/res;
  if(sceneAt(gl_FragCoord.xy/res,T)!=S)discard; // dissolve: the other program draws it
+ if(S==9)setLetters();
  vec3 ro,ta;camera(S,T,ro,ta);
  vec3 rd=rayDir(uv,basis(ro,ta),lens(S,T));
  float jit=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584)))+Q.z*.618);
