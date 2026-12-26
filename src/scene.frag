@@ -720,9 +720,12 @@ vec2 dom(vec3 p){
  U(res,48.-p.z,31);
  if(p.z>45.8&&abs(p.x)<5.6)organ(p,res);else res.x=min(res.x,max(45.9-p.z,abs(p.x)-5.5));
  if(p.y<1.6&&p.z<39.){ // pews
-  vec3 b=vec3(x-2.15,p.y,mod(p.z,1.4)-.7);
-  float d=min(box(b-vec3(0,.48,0),vec3(1.45,.04,.2)),box(b-vec3(0,.72,-.22),vec3(1.45,.32,.035)));
-  d=min(d,box(vec3(abs(b.x)-1.45,b.y-.5,b.z+.05),vec3(.05,.5,.26)));
+  // each part repeats around its own centre: as one group, the next bench's backrest could be
+  // nearer than the returned distance, and rays stepped through it (flickering holes)
+  float bx=x-2.15;
+  float d=min(box(vec3(bx,p.y-.48,mod(p.z,1.4)-.7),vec3(1.45,.04,.2)),            // seat
+              box(vec3(bx,p.y-.72,mod(p.z+.22,1.4)-.7),vec3(1.45,.32,.035)));     // backrest
+  d=min(d,box(vec3(abs(bx)-1.45,p.y-.5,mod(p.z+.05,1.4)-.7),vec3(.05,.5,.26)));   // ends
   U(res,d,32);
  }else if(p.z<39.)res.x=min(res.x,p.y-1.45);
  // altar, reredos and candles

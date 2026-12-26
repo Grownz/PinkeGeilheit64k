@@ -1,5 +1,5 @@
-// Windows x64 host, no CRT. ESC quits; "-w" runs in a 1280x720 window.
-// Debug build (/DDEBUG): space = pause, arrows = seek 5 s, D = next scene, 0-3 = views, "-shot" renders stills.
+// Windows x64 host, no CRT. ESC quits; +/- set the volume; "-w" runs in a 1280x720 window.
+// Debug build (/DDEBUG): space or P = pause, arrows = seek 5 s, D = next scene, R = restart, 0-3 = views, "-shot" renders stills.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
@@ -24,12 +24,30 @@ static void fatal(const char *m){
 }
 static void *getProc(const char *n){ return (void*)wglGetProcAddress(n); }
 static HDC dc;
-static int quit,winW,winH;
-static void progress(int i){ // thin pink bar while the shaders compile; keeps Windows responsive
+static HWND win;
+static int quit,running;
+static void step(void);
+static double qpc(void){
+    LARGE_INTEGER c,f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart/(double)f.QuadPart;
+}
+static float shown;
+static void progress(float goal){ // one frame of the thin pink loading bar; keeps Windows responsive
     MSG msg; while(PeekMessageA(&msg,0,0,0,PM_REMOVE)) DispatchMessageA(&msg);
     if(quit) ExitProcess(0);
+    // glide towards the real progress, and creep while a long compile reports nothing
+    static double first,last; double now=qpc(); if(!first) first=last=now;
+    float dt=(float)(now-last),age=(float)(now-first),creep=.8f*age/(age+5); last=now;
+    if(goal<creep) goal=creep;
+    if(goal>shown){
+        float step=(goal-shown)*dt*5; if(step<dt*.05f) step=dt*.05f;
+        shown+=step<goal-shown?step:goal-shown;
+    }
+    RECT c; GetClientRect(win,&c); int winW=c.right,winH=c.bottom;
+    float len=winW/2*shown; int full=(int)len; float part=len-full;   // fractional last pixel
     glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_SCISSOR_TEST);
-    glClearColor(1,.11f,.46f,1); glScissor(winW/4,winH/2,winW/2*(i+1)/10,4); glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(1,.11f,.46f,1); glScissor(winW/4,winH/2,full,4); glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(part,.11f*part,.46f*part,1); glScissor(winW/4+full,winH/2,1,4); glClear(GL_COLOR_BUFFER_BIT);
     glClearColor(0,0,0,1); glDisable(GL_SCISSOR_TEST);
     SwapBuffers(dc);
 }
@@ -38,9 +56,19 @@ static void progress(int i){ // thin pink bar while the shaders compile; keeps W
 #include "demo.h"
 
 static short pcm[NSAMP*2];
+static DWORD WINAPI synthThread(void *p){ synth((short*)p); return 0; }
 static HWAVEOUT wo;
 static WAVEHDR hdr;
 
+static void volume(int step){ // of this program's stream only, in sixteenths of full scale
+    DWORD v; if(waveOutGetVolume(wo,&v)) return;
+    int l=(int)(v&0xFFFF)+step*0x1000;
+    l=l<0?0:l>0xFFFF?0xFFFF:l;
+    waveOutSetVolume(wo,(DWORD)l*0x10001u);
+}
+#ifndef DEBUG
+#include "update.h"
+#endif
 static int has(const char *s,const char *k){
     for(;*s;s++){ int i=0; while(k[i]&&s[i]==k[i]) i++; if(!k[i]) return 1; }
     return 0;
@@ -52,12 +80,14 @@ static int playFrom(int sample){ // nonzero on success
     hdr.lpData=(char*)(pcm+sample*2); hdr.dwBufferLength=(NSAMP-sample)*4;
     return !waveOutPrepareHeader(wo,&hdr,sizeof hdr) && !waveOutWrite(wo,&hdr,sizeof hdr);
 }
-static double qpc(void){
-    LARGE_INTEGER c,f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
-    return (double)c.QuadPart/(double)f.QuadPart;
-}
 static LRESULT CALLBACK wndProc(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_CLOSE||m==WM_DESTROY||(m==WM_KEYDOWN&&w==VK_ESCAPE)) quit=1;
+    if(m==WM_GETMINMAXINFO){ POINT *p=&((MINMAXINFO*)l)->ptMinTrackSize; p->x=340; p->y=240; return 0; }
+    if(running&&!quit){ // dragging the border runs a loop inside Windows: a timer keeps us drawing
+        if(m==WM_ENTERSIZEMOVE) SetTimer(h,1,1,0);
+        if(m==WM_EXITSIZEMOVE) KillTimer(h,1);
+        if(m==WM_TIMER||m==WM_SIZE) step();
+    }
     return DefWindowProcA(h,m,w,l);
 }
 
@@ -101,6 +131,27 @@ static void shots(HDC dc,const char *cmd_){
 }
 #endif
 
+static int base,paused,audio;
+static double start,t;
+static void step(void){
+    RECT c; GetClientRect(win,&c);
+    if(c.right<128||c.bottom<128){ Sleep(15); return; }      // minimised
+    if(c.right!=W||c.bottom!=H) resize(c.right,c.bottom);
+    if(!paused){
+        t=qpc()-start;
+        if(audio){ // the sound card is the master clock; QPC only smooths it
+            MMTIME mt={TIME_SAMPLES};
+            if(waveOutGetPosition(wo,&mt,sizeof mt)) audio=0; // device gone: carry on with QPC
+            double a=(base+(double)(mt.wType==TIME_SAMPLES?mt.u.sample:mt.u.cb/4))/SR;
+            if(!audio){}
+            else if(t-a>.04||a-t>.04){ start=qpc()-a; t=a; }
+            else start+=(t-a)*.02;
+        }
+    }
+    frame(t);
+    SwapBuffers(dc);
+}
+
 void entry(void){
     const char *cmd=GetCommandLineA();
     SetProcessDPIAware();
@@ -112,8 +163,8 @@ void entry(void){
     RECT r={0,0,w,h};
     DWORD style=windowed?WS_OVERLAPPEDWINDOW|WS_VISIBLE:WS_POPUP|WS_VISIBLE;
     if(windowed) AdjustWindowRect(&r,style,0);
-    HWND win=CreateWindowExA(0,"d","64k",style,0,0,r.right-r.left,r.bottom-r.top,0,0,wc.hInstance,0);
-    dc=GetDC(win); winW=w; winH=h;
+    win=CreateWindowExA(0,"d","64k",style,0,0,r.right-r.left,r.bottom-r.top,0,0,wc.hInstance,0);
+    dc=GetDC(win);
     PIXELFORMATDESCRIPTOR pfd={sizeof pfd,1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,0,32};
     SetPixelFormat(dc,ChoosePixelFormat(dc,&pfd),&pfd);
     wglMakeCurrent(dc,wglCreateContext(dc));
@@ -121,16 +172,20 @@ void entry(void){
     BOOL (WINAPI *vsync)(int)=(void*)wglGetProcAddress("wglSwapIntervalEXT");
     if(vsync) vsync(!has(cmd," -shot"));
 
+#ifndef DEBUG
+    CreateThread(0,0,update,0,0,0);                       // fetch a newer release, if there is one
+#endif
+    HANDLE music=CreateThread(0,0,synthThread,pcm,0,0);   // the whole track, beside the shader compile
     initGL(w,h);
-    SwapBuffers(dc);
-    synth(pcm);                                   // ~1 s: the whole 3 minute track
+    while(music&&WaitForSingleObject(music,0)==WAIT_TIMEOUT) progress(.98f);
+    if(!music) synth(pcm);
+    while(shown<1) progress(1);
 
 #ifdef DEBUG
     if(has(cmd," -shot")){ shots(dc,cmd); ExitProcess(0); }
 #endif
     WAVEFORMATEX fmt={WAVE_FORMAT_PCM,2,SR,SR*4,4,16,0};
-    int audio=!waveOutOpen(&wo,WAVE_MAPPER,&fmt,0,0,0);
-    int base=0,paused=0;
+    audio=!waveOutOpen(&wo,WAVE_MAPPER,&fmt,0,0,0);
     double from=0;
 #ifdef DEBUG
     { const char *a=cmd; while(*a&&!(a[0]=='-'&&a[1]=='f'&&a[2]=='=')) a++;   // -f=298 starts there
@@ -138,15 +193,20 @@ void entry(void){
       base=(int)(from*SR); }
 #endif
     if(audio) audio=playFrom(base);
-    double start=qpc()-from,t=from;
+    start=qpc()-from; t=from; running=1;
     while(!quit&&t<NSAMP/(double)SR){
         MSG msg;
         while(PeekMessageA(&msg,0,0,0,PM_REMOVE)){
+            if(msg.message==WM_KEYDOWN&&audio){
+                if(msg.wParam==VK_OEM_PLUS||msg.wParam==VK_ADD) volume(1);
+                if(msg.wParam==VK_OEM_MINUS||msg.wParam==VK_SUBTRACT) volume(-1);
+            }
 #ifdef DEBUG
             if(msg.message==WM_KEYDOWN){
                 int k=(int)msg.wParam; double to=-1;
                 if(k>='0'&&k<='3') dbgView=k-'0';
-                if(k==VK_SPACE){ paused=!paused; if(paused) waveOutPause(wo); else { waveOutRestart(wo); start=qpc()-t; } }
+                if(k=='R') to=0;                              // restart
+                if(k==VK_SPACE||k=='P'){ paused=!paused; if(paused) waveOutPause(wo); else { waveOutRestart(wo); start=qpc()-t; } }
                 if(k==VK_LEFT) to=t>5?t-5:0;
                 if(k==VK_RIGHT) to=t+5<NSAMP/(double)SR?t+5:t;
                 if(k=='D'&&t<300) to=((int)(t/30)+1)*30;     // next scene; from the last one, the credit
@@ -155,19 +215,7 @@ void entry(void){
 #endif
             DispatchMessageA(&msg);
         }
-        if(!paused){
-            t=qpc()-start;
-            if(audio){ // the sound card is the master clock; QPC only smooths it
-                MMTIME mt={TIME_SAMPLES};
-                if(waveOutGetPosition(wo,&mt,sizeof mt)) audio=0; // device gone: carry on with QPC
-                double a=(base+(double)(mt.wType==TIME_SAMPLES?mt.u.sample:mt.u.cb/4))/SR;
-                if(!audio){}
-                else if(t-a>.04||a-t>.04){ start=qpc()-a; t=a; }
-                else start+=(t-a)*.02;
-            }
-        }
-        frame(t);
-        SwapBuffers(dc);
+        step();
     }
     ExitProcess(0);
 }

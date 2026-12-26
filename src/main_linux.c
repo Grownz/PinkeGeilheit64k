@@ -16,16 +16,19 @@
 static void fatal(const char *m){ fprintf(stderr,"%s\n",m); exit(1); }
 static void *getProc(const char *n){ return (void*)glXGetProcAddress((const GLubyte*)n); }
 
-static void progress(int i){ (void)i; }
+static void progress(float p){ (void)p; }
 #include "synth.h"
 #include "demo.h"
 
 static short pcm[NSAMP*2];
 static snd_pcm_t *snd;
 static volatile int heard; // samples that have left the sound card: the master clock
+static volatile int vol=16; // +/- keys, in sixteenths of full scale
 static void *audio(void *unused){
     for(int i=0;i<NSAMP;){
-        snd_pcm_sframes_t n=snd_pcm_writei(snd,pcm+2*i,NSAMP-i<1024?NSAMP-i:1024);
+        short out[2048]; int len=NSAMP-i<1024?NSAMP-i:1024;
+        for(int k=0;k<len*2;k++) out[k]=(short)(pcm[2*i+k]*vol/16);
+        snd_pcm_sframes_t n=snd_pcm_writei(snd,out,len);
         if(n<0){ if(snd_pcm_recover(snd,(int)n,1)<0) break; continue; }
         i+=(int)n;
         snd_pcm_sframes_t d; if(!snd_pcm_delay(snd,&d)) heard=i-(int)d;
@@ -53,13 +56,19 @@ int main(void){
     while(t<NSAMP/(double)SR){
         while(XPending(d)){
             XEvent e; XNextEvent(d,&e);
-            if(e.type==KeyPress && XLookupKeysym(&e.xkey,0)==XK_Escape) return 0;
+            if(e.type!=KeyPress) continue;
+            KeySym k=XLookupKeysym(&e.xkey,0);
+            if(k==XK_Escape) return 0;
+            if((k==XK_plus||k==XK_equal||k==XK_KP_Add)&&vol<16) vol++;
+            if((k==XK_minus||k==XK_KP_Subtract)&&vol>0) vol--;
         }
         t=now()-start;
         if(sound&&heard>0){ // QPC-style smoothing against the card position
             double a=heard/(double)SR;
             if(t-a>.04||a-t>.04){ start=now()-a; t=a; } else start+=(t-a)*.02;
         }
+        XWindowAttributes wa; XGetWindowAttributes(d,win,&wa);
+        if((wa.width!=W||wa.height!=H)&&wa.width>=128&&wa.height>=128) resize(wa.width,wa.height);
         frame(t);
         glXSwapBuffers(d,win);
     }

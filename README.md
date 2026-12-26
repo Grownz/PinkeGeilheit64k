@@ -19,11 +19,21 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
 
 ## Run
 
-    demo.exe        fullscreen, Esc quits
-    demo.exe -w     1280x720 window
+    demo.exe        fullscreen, Esc quits, +/- volume
+    demo.exe -w     1280x720 window, resizable
 
-Needs OpenGL 4.5. A pink bar shows while 13 shaders compile (about 12 s on the
-first launch here, a few seconds once the driver has cached them).
+Needs OpenGL 4.5. A pink bar shows while the 13 shaders compile, in parallel where the driver supports it
+(about 3 s on the first launch here, a little less once the driver has cached them).
+
+## Updates and releases
+
+From 0.3 on, `demo.exe` asks GitHub at startup for the latest release. A newer `demo.exe` is installed only if
+its SHA-256 matches the digest GitHub publishes for it, and runs from the next start. Offline or in a read-only
+folder nothing happens. The digest protects the download, not against someone who can publish releases here.
+The debug build never updates. Competitions that forbid network access need a build without `src/update.h`.
+
+To release: raise `VERSION` in `src/update.h` (major*1000+minor), build, and publish a release tagged
+`v<major>.<minor>` with `demo.exe` attached. Releases are immutable once published.
 
 ## Build
 
@@ -32,7 +42,7 @@ Windows (Visual Studio 2022 C++ tools and Python 3):
     .\build.bat            demo.exe
     .\build.bat debug      demo_debug.exe
 
-Debug build keys: Space pauses, Left/Right seek 5 s, `D` jumps to the next scene, `1` normals, `2` march steps, `3` ambient occlusion,
+Debug build keys: Space or `P` pauses, Left/Right seek 5 s, `D` jumps to the next scene, `R` restarts the demo, `1` normals, `2` march steps, `3` ambient occlusion,
 `0` final image. `demo_debug.exe -shot` (add `-hd` for 1080p) writes 13 stills, frame timings and `music.wav`;
 add `-t=250` to render only that second. `-f=298` starts playback at that second.
 

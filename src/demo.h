@@ -2,7 +2,14 @@
 #include "shaders.h"
 
 #define GLF(X) \
- X(unsigned,CreateShaderProgramv,(unsigned,int,const char*const*)) \
+ X(unsigned,CreateShader,(unsigned)) \
+ X(void,ShaderSource,(unsigned,int,const char*const*,const int*)) \
+ X(void,CompileShader,(unsigned)) \
+ X(void,GetShaderInfoLog,(unsigned,int,int*,char*)) \
+ X(unsigned,CreateProgram,(void)) \
+ X(void,ProgramParameteri,(unsigned,unsigned,int)) \
+ X(void,AttachShader,(unsigned,unsigned)) \
+ X(void,LinkProgram,(unsigned)) \
  X(void,UseProgram,(unsigned)) \
  X(void,GetProgramiv,(unsigned,unsigned,int*)) \
  X(void,GetProgramInfoLog,(unsigned,int,int*,char*)) \
@@ -16,7 +23,8 @@
  X(void,GenQueries,(int,unsigned*)) \
  X(void,BeginQuery,(unsigned,unsigned)) \
  X(void,EndQuery,(unsigned)) \
- X(void,GetQueryObjectuiv,(unsigned,unsigned,unsigned*))
+ X(void,GetQueryObjectuiv,(unsigned,unsigned,unsigned*)) \
+ X(void,BlitFramebuffer,(int,int,int,int,int,int,int,int,unsigned,unsigned))
 #define DECL(r,n,a) static r (APIENTRY *gl##n##_) a;
 GLF(DECL)
 
@@ -25,42 +33,91 @@ static unsigned prog[13],tex[4],fbo[4],query;
 static int W,H,frameNo,dbgView,queryBusy;
 static float scale,maxScale,prevT;
 
-static unsigned program(const char *define,const char *body){
+static unsigned shader[13];
+static void build(int i,const char *define,const char *body){ // returns at once when the driver compiles in parallel
     const char *src[3]={sh_common,define,body};
-    unsigned p=glCreateShaderProgramv_(0x8B30 /*FRAGMENT*/,3,src);
-    int ok; glGetProgramiv_(p,0x8B82 /*LINK_STATUS*/,&ok);
-    if(!ok){ static char log[4096]; glGetProgramInfoLog_(p,sizeof log,0,log); fatal(log); }
-    return p;
+    shader[i]=glCreateShader_(0x8B30 /*FRAGMENT*/); prog[i]=glCreateProgram_();
+    glShaderSource_(shader[i],3,src,0); glCompileShader_(shader[i]);
+    glProgramParameteri_(prog[i],0x8258 /*SEPARABLE*/,1);
+    glAttachShader_(prog[i],shader[i]); glLinkProgram_(prog[i]);
 }
 
-static void initGL(int w,int h){ // the host provides fatal(), getProc() and progress()
+static void texture(unsigned t,int levels,int w,int h){
+    glBindTexture(GL_TEXTURE_2D,t);
+    glTexStorage2D_(GL_TEXTURE_2D,levels,0x881A /*RGBA16F*/,w,h);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,levels>1?GL_LINEAR_MIPMAP_LINEAR:GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F /*CLAMP_TO_EDGE*/);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
+}
+// (re)build the screen-sized buffers: 0 = scene, 1 and 2 = TAA history. w,h must be at least 128.
+static void resize(int w,int h){
+    unsigned t[3]; glGenTextures(3,t);
+    for(int i=2;i>=0;i--){
+        texture(t[i],i?8:1,w,h);
+        glBindFramebuffer_(0x8D40,fbo[0]);
+        glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,t[i],0);
+        if(!i) break;
+        glClear(GL_COLOR_BUFFER_BIT);
+        if(W){ // carry the history over, so a live resize neither flickers nor loses the feedback trails
+            glBindFramebuffer_(0x8CA8 /*READ*/,fbo[i]); glBindFramebuffer_(0x8CA9 /*DRAW*/,fbo[0]);
+            glBlitFramebuffer_(0,0,W,H,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        }
+        glBindFramebuffer_(0x8D40,fbo[i]);
+        glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,t[i],0);
+    }
+    glBindFramebuffer_(0x8D40,0);
+    if(W) glDeleteTextures(3,tex);
+    for(int i=0;i<3;i++) tex[i]=t[i];
+    float m=1920.f*1080.f/((float)w*h),rel=W?scale/maxScale:1; // shade at most ~1080p; TAA upsamples the rest
+    maxScale=1; while(maxScale*maxScale>m) maxScale-=.05f;
+    scale=maxScale*rel;
+    W=w; H=h;
+}
+
+static void initGL(int w,int h){ // the host provides fatal(), getProc() and progress(0..1)
 #define LOAD(r,n,a) if(!(*(void**)&gl##n##_=getProc("gl" #n))) fatal("OpenGL 4.5 required: gl" #n);
     GLF(LOAD)
     unpack();
-    W=w; H=h;
-    float m=1920.f*1080.f/((float)w*h);        // shade at most ~1080p; TAA upsamples the rest
-    maxScale=1; while(maxScale*maxScale>m) maxScale-=.05f;
-    scale=maxScale;
+    // hand every shader to the driver at once, on as many threads as it will use
+    void (APIENTRY *threads)(unsigned);
+    if(!(*(void**)&threads=getProc("glMaxShaderCompilerThreadsARB"))) *(void**)&threads=getProc("glMaxShaderCompilerThreadsKHR");
+    if(threads) threads(~0u);
     for(int i=0;i<10;i++){
         char def[]="#define SC 0\n"; def[11]='0'+i;
-        prog[i]=program(def,sh_scene);
-        progress(i);                          // host: loading bar + event pump
+        build(i,def,sh_scene);
     }
-    prog[TAA]=program("",sh_taa); prog[POST]=program("",sh_post); prog[TEXT]=program("",sh_text);
-    glGenTextures(4,tex); glGenFramebuffers_(4,fbo);
-    for(int i=0;i<4;i++){
-        glBindTexture(GL_TEXTURE_2D,tex[i]);
-        glTexStorage2D_(GL_TEXTURE_2D,i==1||i==2?8:1,0x881A /*RGBA16F*/,i<3?w:1040,i<3?h:720);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,i==1||i==2?GL_LINEAR_MIPMAP_LINEAR:GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F /*CLAMP_TO_EDGE*/);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
-        glBindFramebuffer_(0x8D40,fbo[i]);
-        glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,tex[i],0);
+    build(TAA,"",sh_taa); build(POST,"",sh_post); build(TEXT,"",sh_text);
+    for(int n=0;n<13;){                       // the bar keeps moving while they compile
+        n=0;
+        for(int i=0;i<13;i++){ int c=1; if(threads) glGetProgramiv_(prog[i],0x91B1 /*COMPLETION_STATUS*/,&c); n+=c!=0; }
+        progress(.85f*n/13);
     }
+    for(int i=0;i<13;i++){
+        int ok; glGetProgramiv_(prog[i],0x8B82 /*LINK_STATUS*/,&ok);
+        if(!ok){
+            static char log[4096]; int len=0;
+            glGetShaderInfoLog_(shader[i],sizeof log,&len,log);
+            if(!len) glGetProgramInfoLog_(prog[i],sizeof log,0,log);
+            fatal(log);
+        }
+    }
+    glGenFramebuffers_(4,fbo);
+    resize(w,h);
+    glGenTextures(1,&tex[3]); texture(tex[3],1,1040,720);
+    glBindFramebuffer_(0x8D40,fbo[3]); glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,tex[3],0);
     // bake the title lettering once and leave it bound to texture unit 2
     glViewport(0,0,1040,720); glUseProgram_(prog[TEXT]); glRects(-1,-1,1,1);
     glActiveTexture_(0x84C2); glBindTexture(GL_TEXTURE_2D,tex[3]); glActiveTexture_(0x84C0);
+    // one tiny draw per program: drivers finish compiling at first use, which would stutter mid-demo
+    for(int i=0;i<TEXT;i++){
+        glUseProgram_(prog[i]);
+        glBindFramebuffer_(0x8D40,i==POST?0:fbo[1]); glViewport(0,0,8,8);
+        glRects(-1,-1,1,1); glFinish();
+        glBindFramebuffer_(0x8D40,0);
+        progress(.85f+.12f*(i+1)/TEXT);
+    }
+    glBindFramebuffer_(0x8D40,fbo[1]); glClear(GL_COLOR_BUFFER_BIT); glBindFramebuffer_(0x8D40,0);
     glGenQueries_(1,&query);
 }
 
