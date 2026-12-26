@@ -6,13 +6,14 @@
 #include <GL/gl.h>
 
 int _fltused;
+extern IMAGE_DOS_HEADER __ImageBase;
 #pragma function(memset)
 void *memset(void *d,int c,size_t n){ unsigned char *p=d; while(n--) *p++=(unsigned char)c; return d; }
 #pragma function(memcpy)
 void *memcpy(void *d,const void *s,size_t n){ unsigned char *a=d; const unsigned char *b=s; while(n--) *a++=*b++; return d; }
 
-__declspec(dllexport) DWORD NvOptimusEnablement=1;              // pick the discrete GPU
-__declspec(dllexport) int AmdPowerXpressRequestHighPerformance=1;
+__declspec(dllexport) const DWORD NvOptimusEnablement=1;              // pick the discrete GPU
+__declspec(dllexport) const int AmdPowerXpressRequestHighPerformance=1;
 
 static void fatal(const char *m){
 #ifdef DEBUG
@@ -73,9 +74,11 @@ static int has(const char *s,const char *k){
     return 0;
 }
 static int playFrom(int sample){ // nonzero on success
+#ifdef DEBUG
     waveOutReset(wo);
     if(hdr.dwFlags) waveOutUnprepareHeader(wo,&hdr,sizeof hdr);
     memset(&hdr,0,sizeof hdr);
+#endif
     hdr.lpData=(char*)(pcm+sample*2); hdr.dwBufferLength=(NSAMP-sample)*4;
     return !waveOutPrepareHeader(wo,&hdr,sizeof hdr) && !waveOutWrite(wo,&hdr,sizeof hdr);
 }
@@ -107,7 +110,7 @@ static void photo(double t){
 #pragma pack(push,1)
     struct{ WORD t; DWORD s,r,o; BITMAPINFOHEADER i; } h={0x4D42,54+size,0,54,{40,pw,ph,1,24,0,size}};
 #pragma pack(pop)
-    char name[32]; wsprintfA(name,"photo%u.bmp",GetTickCount()); save(name,&h,54,bmp,size);
+    char name[32]; wsprintfA(name,"photo%u.bmp",(unsigned)(qpc()*1000)); save(name,&h,54,bmp,size);
 }
 
 #ifdef DEBUG
@@ -128,7 +131,6 @@ static void shots(HDC dc,const char *cmd_){
             if(f>=10) ms+=(qpc()-a)*50;
             if(f<29) SwapBuffers(dc);
         }
-        glPixelStorei(GL_PACK_ALIGNMENT,4);
         glReadPixels(0,0,W,H,0x80E0 /*BGR*/,GL_UNSIGNED_BYTE,bmp);
         int size=W*H*3;
 #pragma pack(push,1)
@@ -150,14 +152,14 @@ static double start,t;
 static int flying;
 static double flyFrom,lastStep;
 static POINT mouse;
-static int down(int key){ return GetAsyncKeyState(key)&0x8000; }
+static __declspec(noinline) int down(int key){ return GetAsyncKeyState(key)&0x8000; }
 // WASD move, Q/E down/up, shift faster, drag or arrow keys look, N/B next/previous scene
 static void steer(float dt){
     static int held;
     POINT p; GetCursorPos(&p);
     float dx=(float)(p.x-mouse.x),dy=(float)(p.y-mouse.y); mouse=p;
     int moved=0;
-    if(GetForegroundWindow()!=win) return;
+    prevT=(float)t-.0001f; if(GetForegroundWindow()!=win) return;
     int scene=(int)(t/30);
     float v=dt*(scene==0?.8f:5)*(down(VK_SHIFT)?4:1),turn=dt*1.5f;
     float yaw=0,pitch=0;
@@ -174,7 +176,7 @@ static void steer(float dt){
         fly[0]=fly[1]=fly[2]=fly[4]=fly[5]=0; moved=1;
     }
     held=next;
-    prevT=moved?1e9f:(float)t-.0001f; // still: accumulate; moving: drop the history
+    if(moved) prevT=1e9f; // still: accumulate; moving: drop the history
 }
 static void freeCamera(void){ // F: freeze the demo and look around; F again resumes where it was
     flying=!flying;
@@ -190,8 +192,8 @@ static void freeCamera(void){ // F: freeze the demo and look around; F again res
 }
 static void step(void){
     RECT c; GetClientRect(win,&c);
-    if(c.right<128||c.bottom<128){ Sleep(15); return; }      // minimised
-    if(c.right!=W||c.bottom!=H) resize(c.right,c.bottom);
+    int hidden=c.right<128||c.bottom<128;                    // minimised: keep the clock, draw nothing
+    if(!hidden&&(c.right!=W||c.bottom!=H)) resize(c.right,c.bottom);
     if(flying){ double now=qpc(); steer((float)(now-lastStep)); lastStep=now; }
     else if(!paused){
         t=qpc()-start;
@@ -204,6 +206,7 @@ static void step(void){
             else start+=(t-a)*.02;
         }
     }
+    if(hidden){ Sleep(15); return; }
     frame(t);
     SwapBuffers(dc);
 }
@@ -214,7 +217,7 @@ void entry(void){
     int windowed=has(cmd," -w")||has(cmd," -shot");
     int hd=has(cmd," -hd");
     int w=windowed?(hd?1920:1280):GetSystemMetrics(SM_CXSCREEN), h=windowed?(hd?1080:720):GetSystemMetrics(SM_CYSCREEN);
-    WNDCLASSA wc={0}; wc.style=CS_OWNDC; wc.lpfnWndProc=wndProc; wc.hInstance=GetModuleHandleA(0); wc.lpszClassName="d";
+    WNDCLASSA wc={0}; wc.style=CS_OWNDC; wc.lpfnWndProc=wndProc; wc.hInstance=(HINSTANCE)&__ImageBase; wc.lpszClassName="d";
     RegisterClassA(&wc);
     RECT r={0,0,w,h};
     DWORD style=windowed?WS_OVERLAPPEDWINDOW|WS_VISIBLE:WS_POPUP|WS_VISIBLE;
@@ -225,6 +228,7 @@ void entry(void){
     SetPixelFormat(dc,ChoosePixelFormat(dc,&pfd),&pfd);
     wglMakeCurrent(dc,wglCreateContext(dc));
     if(!windowed) ShowCursor(0);
+    SetThreadExecutionState(ES_CONTINUOUS|ES_DISPLAY_REQUIRED);
     BOOL (WINAPI *vsync)(int)=(void*)wglGetProcAddress("wglSwapIntervalEXT");
     if(vsync) vsync(!has(cmd," -shot"));
 

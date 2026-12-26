@@ -27,12 +27,10 @@ static int get(HINTERNET session,const wchar_t *host,const wchar_t *path){ // by
     return n<(int)sizeof reply-1?n:0; // a full buffer means truncated
 }
 static int sha256(const void *data,int n,char *hex){
-    BCRYPT_ALG_HANDLE alg; unsigned char h[32];
-    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,0,0)) return 0;
-    int ok=!BCryptHash(alg,0,0,(PUCHAR)data,n,h,32);
-    BCryptCloseAlgorithmProvider(alg,0);
+    unsigned char h[32];
+    if(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,0,0,(PUCHAR)data,n,h,32)) return 0;
     for(int i=0;i<64;i++) hex[i]="0123456789abcdef"[h[i/2]>>(i&1?0:4)&15];
-    return ok;
+    return 1;
 }
 static void install(HINTERNET s){
     if(!get(s,L"api.github.com",L"/repos/" REPO L"/releases/latest")) return;
@@ -60,12 +58,12 @@ static void install(HINTERNET s){
     int ok=WriteFile(f,reply,n,&w,0)&&w==(DWORD)n;
     CloseHandle(f);
     // one call, so quitting the demo at any moment cannot leave it without an executable
-    if(!ok||!ReplaceFileA(self,fresh,old,0,0,0)) DeleteFileA(fresh);
+    if(!ok||!ReplaceFileA(self,fresh,old,0,0,0)){ MoveFileA(old,self); DeleteFileA(fresh); } // it may fail halfway, with this file already renamed
 }
 static DWORD WINAPI update(void *unused){
     char self[MAX_PATH+8];           // drop what the last update left behind
     DWORD len=GetModuleFileNameA(0,self,MAX_PATH);
-    if(len&&len<MAX_PATH){ lstrcatA(self,".old"); DeleteFileA(self); }
+    if(len&&len<MAX_PATH){ wsprintfA(self+len,".old"); DeleteFileA(self); }
     HINTERNET s=WinHttpOpen(L"PinkeGeilheit64k",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,0,0,0);
     if(s){ WinHttpSetTimeouts(s,5000,5000,5000,10000); install(s); WinHttpCloseHandle(s); }
     return 0;

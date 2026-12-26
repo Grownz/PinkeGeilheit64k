@@ -12,5 +12,5 @@ set OUT=demo
 set DEF=
 if /i "%1"=="debug" (set OUT=demo_debug& set DEF=/DDEBUG)
 cl /nologo /c /O1 /Oi /fp:fast /GS- /Gy /GR- /W3 %DEF% /Fobuild\%OUT%.obj src\main_win.c || exit /b 1
-link /nologo /NODEFAULTLIB /ENTRY:entry /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MERGE:.rdata=.text /MANIFEST:NO /EMITPOGOPHASEINFO /DEBUG:NONE /NOEXP /NOIMPLIB /OUT:%OUT%.exe build\%OUT%.obj kernel32.lib user32.lib gdi32.lib opengl32.lib winmm.lib winhttp.lib bcrypt.lib || exit /b 1
+link /nologo /NODEFAULTLIB /ENTRY:entry /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MERGE:.pdata=.text /EMITTOOLVERSIONINFO:NO /EMITVOLATILEMETADATA:NO /MERGE:.rdata=.text /MANIFEST:NO /EMITPOGOPHASEINFO /DEBUG:NONE /NOEXP /NOIMPLIB /OUT:%OUT%.exe build\%OUT%.obj kernel32.lib user32.lib gdi32.lib opengl32.lib winmm.lib winhttp.lib bcrypt.lib || exit /b 1
 for %%f in (%OUT%.exe) do echo %%f: %%~zf bytes (limit 65536)

@@ -6,6 +6,11 @@
 #define NSTEPS (10*SECT)
 #define NSAMP (NSTEPS*SPS+6*SR)   // tail: the last chord rings over the credits (steps run on past NSTEPS)
 
+#ifdef _MSC_VER
+#define NOINLINE __declspec(noinline)   // both callers-many helpers are smaller as real calls
+#else
+#define NOINLINE __attribute__((noinline))
+#endif
 static float frc(float x){ x-=(float)(int)x; return x<0?x+1:x; }
 static float sn(float x){ // sin(2*pi*x), parabola + one refinement (~0.1% error)
     x=frc(x+.5f)-.5f; float y=8*x-16*x*(x<0?-x:x);
@@ -25,7 +30,7 @@ static float saw(float p,float dt){ // PolyBLEP: smooth the wrap over one sample
     else if(p>1-dt){ float t=(p-1)/dt; v-=t*t+t+t+1; }
     return v;
 }
-static unsigned seed=1;
+static unsigned seed;
 static float noise(void){ seed=seed*1664525u+1013904223u; return (int)seed*(1.f/2147483648.f); }
 
 // arrangement per 30 s slot; numbers match the shader's scene ids
@@ -63,12 +68,12 @@ static float envAt(double t,int snare){
     return 0;
 }
 
-static float dl[2][3*SPS], comb[2][4][1700], cdamp[2][4], ap[2][2][600];
+static float dl[2][3*SPS], comb[2][8][1700], cdamp[2][8], ap[2][2][600];
 static float chph[3][2], chf[3], chs[2][3][2], fxph, fxl, fxb;   // choir voices and filters; scene sounds
 // ---- city traffic: the cars of the shader's lanes, so a sound means a car going past the lens ----
 static float carGain,carPan,carT,carF;             // loudest passing car right now
 static int flr(float x){ int i=(int)x; return x<i?i-1:i; }
-static float h21c(float x,float y){ x=frc(x*123.34f); y=frc(y*456.21f); float d=x*(x+45.32f)+y*(y+45.32f); return frc((x+d)*(y+d)); }
+static NOINLINE float h21c(float x,float y){ x=frc(x*123.34f); y=frc(y*456.21f); float d=x*(x+45.32f)+y*(y+45.32f); return frc((x+d)*(y+d)); }
 // one lane seen at time T: cars move towards dir along an axis on which the camera sits at "cam" and moves at "camv";
 // across = camera-to-lane distance squared, side = lane position to the left (+) of the camera, or 0 for crossing lanes
 static void carLane(float T,float cam,float camv,float dir,float seed,float speed,float gap,float across,float side){
@@ -149,7 +154,9 @@ static void rush(float u){
     horn=sst(-.5f,-.42f,u-k[1])*(1-sst(.3f,.5f,u-k[1]));
 }
 
+static float env,pan,dop,fq,rev,eph,cut,elp,esq,ev,pull; static int gear;
 static void synth(short *out){
+    seed=1; pan=.5f; dop=1; fq=93; rev=7; gear=3;
     static const int chord[4]={57,53,48,55}, third[4]={3,4,4,4};   // Am F C G
     static const int penta[5]={0,3,5,7,10};
     static const signed char mel[32]={7,-1,9,-1,8,7,-1,5, 7,-1,-1,4,5,-1,7,-1,
@@ -173,7 +180,7 @@ static void synth(short *out){
         81,0,0,0,0,0,83,84, 83,0,86,84,82,79,84,76, 77,0,0,0,79,77,76,77, 0,0,81,79,77,76,74,77,
         0,0,76,79,-84,0,0,0, 0,0,88,86,84,83,81,84, 0,0,83,79,81,0,83,81, 0,0,80,0,74,76,80,83};
     float oph[4]={0},olv[4]={0},odt[4]={0}; int ont[4]={0},oag[4]={0};   // organ voices: phase, level, increment, note, age
-    static const int clen[4]={1557,1617,1491,1422}, alen[2]={225,556};
+    static const int clen[8]={1557,1617,1491,1422,1277,1356,1188,1116}, alen[2]={225,556};
     int tk=1<<24,tsn=1<<24,th=1<<24,open=0;
     float bph=0,blp=0,bbp=0,pad1[2]={0},pad2[2]={0},wl=0,wb=0,pn=0,sp=0;
     for(int i=0;i<NSAMP;i++){
@@ -342,8 +349,7 @@ static void synth(short *out){
             }
         }
         if(s==2||s==3){ // traffic, pitch dropping as each car goes by
-            static float env,pan=.5f,dop=1,fq=93;
-            if(!(i&31)){ if(s==2) cars(u); else rush(u); }
+                        if(!(i&31)){ if(s==2) cars(u); else rush(u); }
             env+=.003f*(carGain-env);
             if(carGain>0){ float x=carT*3; pan+=.002f*(carPan-pan); dop=1-.16f*x/(1+(x<0?-x:x)); fq=carF; }
             fxph=frc(fxph+fq*dop/SR);
@@ -352,20 +358,20 @@ static void synth(short *out){
             L+=v*(1-pan); R+=v*pan; rsend+=v*.4f;
         }
         if(s==3){ // our own car: engine note from the rev counter, gear shifts, tyres, nitro
-            static float rev=7,ph,cut,lp,sq; static int gear=3; static float v,pull;
-            if(!(i&31)){ race(u-.03f); v=raceV; race(u); pull=raceV-v; v=raceV; }
-            float top=9.025f; int g=1; while(v>top){ top*=1.4003f; g++; }          // engine() in common.glsl
+            
+            if(!(i&31)){ race(u-.03f); ev=raceV; race(u); pull=raceV-ev; ev=raceV; }
+            float top=9.025f; int g=1; while(ev>top){ top*=1.4003f; g++; }          // engine() in common.glsl
             if(g>gear) cut=1;                                                      // clutch: a short gap and a blow-off
             gear=g; cut*=.99985f;
-            rev+=.0009f*(9.3f*v/top-rev);
+            rev+=.0009f*(9.3f*ev/top-rev);
             float d=drift(u); d=d<0?-d:d;
-            float dt=rev*(1000/60.f*1.5f)/SR*(1+d*.06f*sn(tg*9)); ph+=dt; if(ph>=2) ph-=2;
+            float dt=rev*(1000/60.f*1.5f)/SR*(1+d*.06f*sn(tg*9)); eph+=dt; if(eph>=2) eph-=2;
             float load=(pull>0?1.f:.45f)*(1-.8f*cut*cut);
-            float x=saw(ph,dt)+.7f*saw(ph*.5f,dt*.5f)+.35f*saw(ph*1.5f+.2f*sn(tg*13),dt*1.5f)+n*.25f;
-            lp+=(.05f+.1f*load)*(x-lp);
-            sq=frc(sq+(1030+90*sn(tg*3.1f)+160*n)/SR);
+            float x=saw(eph,dt)+.7f*saw(eph*.5f,dt*.5f)+.35f*saw(eph*1.5f+.2f*sn(tg*13),dt*1.5f)+n*.25f;
+            elp+=(.05f+.1f*load)*(x-elp);
+            esq=frc(esq+(1030+90*sn(tg*3.1f)+160*n)/SR);
             float nitro=u>20.6f?EXP(-.35f*(u-20.6f)):0;
-            float w=lp*load*.17f+hp*cut*(1-cut)*.22f+hp*nitro*.09f+(sn(sq)+.5f*sn(sq*2))*d*.035f;
+            float w=elp*load*.17f+hp*cut*(1-cut)*.22f+hp*nitro*.09f+(sn(esq)+.5f*sn(esq*2))*d*.035f;
             w+=(saw(tg*392,392.f/SR)+saw(tg*494,494.f/SR))*horn*.035f;
             w*=u<1?u:u>28?(30-u)/2:1;
             L+=w; R+=w; rsend+=w*.35f;
@@ -377,10 +383,10 @@ static void synth(short *out){
             dl[0][p]=send+c*.45f; dl[1][p]=a*.45f;
             L+=a*.55f; R+=c*.55f;
         }
-        // Schroeder reverb: 4 damped combs + 2 allpasses per ear
+        // Schroeder reverb: 8 damped combs + 2 allpasses per ear
         for(int c=0;c<2;c++){
             float y=0;
-            for(int v=0;v<4;v++){
+            for(int v=0;v<8;v++){
                 int p=i%(clen[v]+c*31);
                 float d=comb[c][v][p];
                 cdamp[c][v]+=(s==8?.4f:.6f)*(d-cdamp[c][v]);
@@ -392,7 +398,7 @@ static void synth(short *out){
                 float d=ap[c][v][p];
                 ap[c][v][p]=y+d*.5f; y=d-y*.5f;
             }
-            if(c) R+=y*.32f; else L+=y*.32f;
+            if(c) R+=y*.23f; else L+=y*.23f;   // twice the combs, same loudness
         }
         if(s==9){ float g=b<8?.72f:b<12?.72f+.28f*(u-15)/7.5f:1; L*=g; R*=g; }
         if(s==3){ L*=.76f; R*=.76f; }   // the race sat above its neighbours

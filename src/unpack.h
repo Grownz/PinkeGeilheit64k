@@ -10,38 +10,43 @@ static int squash(int x){ // 4096/(1+exp(-x/256))
     int k=x&127; x=(x>>7)+16;
     return (t[x]*(128-k)+t[x+1]*k+64)>>7;
 }
+enum{MODELS=9};
 static void unpack(void){
-    static unsigned model[8][1<<20];              // probability of a 1 (22 bits), times seen (10 bits)
-    static int weight[256][8],stretch[4096];      // stretch = inverse of squash
-    unsigned lo=0,hi=~0u,in=0,word=0; const unsigned char *src=sh_packed; char *dst=sh_blob;
+    static unsigned model[MODELS][1<<20];         // probability of a 1 (22 bits), times seen (10 bits)
+    static int weight[257<<8][MODELS],stretch[4096]; // stretch = inverse of squash
+    typedef unsigned long long U;
+    unsigned lo=0,hi=~0u,in=0; const unsigned char *src=sh_packed; char *dst=sh_blob;
+    U raw=0,kind=0,runs=0,word=0; int depth=0;    // the last bytes; their classes; the same with runs as one
     for(int x=-2047,i=0;i<4096;x++) for(;i<4096&&(i<=squash(x)||x>2046);i++) stretch[i]=x;
-    for(int i=0;i<8;i++){
-        for(int k=0;k<1<<20;k++) model[i][k]=1u<<31;
-        for(int k=0;k<256;k++) weight[k][i]=1<<14;
-    }
+    for(int i=0;i<MODELS;i++) for(int k=0;k<1<<20;k++) model[i][k]=1u<<31;
+    for(int i=0;i<257<<8;i++) for(int k=0;k<MODELS;k++) weight[i][k]=10667;
     for(int i=0;i<4;i++) in=in<<8|*src++;
     for(int n=0;n<(int)sizeof sh_blob;n++){
-        unsigned h[8],a=0; int c=1;
-        for(int i=0;i<8;i++){ h[i]=(i==7?word:a)*0x9E3779B1u+i; if(i<n) a=(a+(unsigned char)dst[n-1-i]+1)*0x2F0B4C47u; }
+        U h[MODELS]={raw&0xFF,raw&0xFFFF,raw&0xFFFFFF,raw<<24,kind&0xFFFFFFFF,kind,runs<<24,(runs&0xFFFF)<<8|depth,word};
+        for(int i=0;i<MODELS;i++){ h[i]*=0x9E3779B97F4A7C15u; h[i]^=h[i]>>32; }
+        int c=1;
         while(c<256){
-            unsigned *m[8]; int x[8],*w=weight[c]; long long sum=0;
-            for(int i=0;i<8;i++){
-                m[i]=&model[i][((h[i]^h[i]>>15)+c*0x9E3779B1u)*0xD6E8FEB9u>>12];
-                x[i]=stretch[*m[i]>>20]; sum+=(long long)x[i]*w[i];
+            unsigned *m[MODELS]; int x[MODELS],*w=weight[(runs&0xFF00)+c],*w2=weight[65536+(raw&255)]; long long sum=0;
+            for(int i=0;i<MODELS;i++){
+                m[i]=&model[i][(h[i]+c)*0xD6E8FEB86659FD93u>>44];
+                x[i]=stretch[*m[i]>>20]; sum+=(long long)x[i]*(w[i]+w2[i]);
             }
-            int p=squash((int)(sum>>16)); unsigned mid=lo+(unsigned)((unsigned long long)(hi-lo)*(p*16+8)>>16);
+            int p=squash((int)(sum>>16)); unsigned mid=lo+(unsigned)((U)(hi-lo)*(p*16+8)>>16);
             int bit=in<=mid; if(bit) hi=mid; else lo=mid+1;
             for(;!((lo^hi)>>24);lo<<=8,hi=hi<<8|255) in=in<<8|*src++;
-            for(int i=0;i<8;i++){
-                unsigned seen=*m[i]&1023,q=*m[i]>>10,div=2*seen+3;
-                w[i]+=(x[i]*((bit<<12)-p)*14+8192)>>14;
+            for(int i=0;i<MODELS;i++){
+                unsigned seen=*m[i]&1023,q=*m[i]>>10,div=2*seen+3; int d=(x[i]*((bit<<12)-p)*6+8192)>>14;
+                w[i]+=d; w2[i]+=d;
                 q=bit?q+(0x3FFFFF-q)*2/div:q-q*2/div;
-                *m[i]=q<<10|(seen<20?seen+1:seen);
+                *m[i]=q<<10|(seen<8?seen+1:seen);
             }
             c=c*2+bit;
         }
         dst[n]=(char)c; c&=255;
-        word=(c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z')?(word+c)*0x2F0B4C47u:0;
+        int k=c>='0'&&c<='9'?1:(c|32)>='a'&&(c|32)<='z'?2:c;
+        word=k<3?(word+c)*0x2F0B4C47u:0;
+        raw=raw<<8|c; kind=kind<<8|k; if(k>2||k!=(runs&255)) runs=runs<<8|k;
+        depth+=(c=='(')-(c==')');
     }
-    const char *p=sh_blob; for(int i=0;i<(int)(sizeof sh_all/sizeof *sh_all);i++){ *sh_all[i]=p; while(*p++); }
+    const char *p=sh_blob; for(int i=0;i<5;i++){ shd[i]=p; while(*p++); }
 }

@@ -119,7 +119,7 @@ void main(){
  float focus=length(ta-ro);
  if(S==1||S==4||S==6)focus=6.;if(S==7)focus=length(ro)-2.;if(S==8)focus=16.;if(S==9)focus=length(ro);if(S==2)focus=18.;if(S==0)focus=length(ro)-1.05;
  float ap=S==0?.006:S==1?.004:S==5?.0035:S==4?.0018:S==6?.0028:S==9?.0025:.0008;
- float coc=min(abs(d-focus)/max(d,.1)*ap,.012);
+ float dd=dist(d),coc=min(abs(dd-focus)/max(dd,.1)*ap,.012); // moving cars store a negative depth
  if(S==3)coc=0.;
  float n=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584)))+Q.z*.618);
  vec2 cc=uv-.5;
@@ -131,7 +131,7 @@ void main(){
   float k=float(i%3)-1.;                             // disperse inside the gather
   vec3 m=(k<0.?vec3(1,0,0):k>0.?vec3(0,0,1):vec3(0,1,0))*.75+.25;
   vec4 s=textureLod(H,uv+off+ca*k,log2(max(1.,coc*R.y*.22)));
-  float w=s.a<d-.5&&abs(s.a-focus)<focus*.15?.1:1.; // keep sharp foreground from bleeding
+  float z=dist(s.a),w=z<dd-.5&&abs(z-focus)<focus*.15?.1:1.; // keep sharp foreground from bleeding
   if(SC==3&&S==3)w=(s.a<0.)==(d<0.)?1.:.01;                     // the car stays sharp against the rushing street
   acc+=s.rgb*w*m;W+=w*m;
  }

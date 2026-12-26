@@ -79,6 +79,12 @@ float dist(float a){return a<0.?mod(-a,256.):a;}
 vec3 last(vec3 w,float a){ // where a point was one frame ago
  if(SC==3&&a<-256.)w.xz+=(a<-512.?1.:-1.)*13.*(T-R.w)*vec2(-sin(path(route(w.xz).x,0.).z),cos(path(route(w.xz).x,0.).z));
  else if(SC==3&&a<0.){vec3 a=racer(T,0),b=racer(R.w,0);w.xz=b.xy+rot(b.z-a.z)*(w.xz-a.xy);}
+ else if(SC!=3&&a<0.){ // the megacity's cars: the lane a point is in gives its velocity
+  vec2 s=w.xz-8.*floor(w.xz/8.+.5);float y=w.y,l=clamp(floor((y-3.6)/3.4+.5),0.,3.);
+  vec2 along=vec2(abs(s.x)-(y<1.9?.55:.85),y<1.9?y-.2:y-3.6-3.4*l),across=vec2(abs(s.y)-.6,y-5.3-6.8*step(8.7,y));
+  if(dot(across,across)<dot(along,along))w.x-=sign(s.y)*11.*(T-R.w);
+  else w.z-=sign(s.x)*(y<1.9?15.:(mod(l,2.)<1.?1.:-1.)*(9.+3.*l))*(T-R.w);
+ }
  return w;
 }
 vec2 engine(float v){ // gear and rpm / 1000 at a speed; synth.h has the same

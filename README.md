@@ -1,15 +1,15 @@
 # demo: a 64K intro
 
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
-`demo.exe` is **64,000 bytes**, built with plain MSVC and no packer.
+`demo.exe` is **57,344 bytes**, built with plain MSVC and no packer.
 
 | No. | Time | Scene | Shows |
 |-----|------|-------|-------|
-| 1 | 0:00 | Genesis | Animated Mandelbulb, ending on a slow zoom into it |
+| 1 | 0:00 | Genesis | Animated Mandelbulb in a nebula, orbited by embers, a shock ring on each kick, ending on a slow zoom into it |
 | 2 | 0:30 | Grove | Mushroom forest in three sizes, water, god rays, spores |
 | 3 | 1:00 | Reef | Translucent moon jellyfish; clownfish, blue tang, Moorish idol, emperor angelfish, lionfish |
 | 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks, neon adverts in rusty steel frames; each car you hear is one passing the camera |
-| 5 | 2:00 | Orbit | Turning station with its full name on the rear of the ring, ringed gas giant and a lensing black hole |
+| 5 | 2:00 | Orbit | Turning station with its full name on the rear of the ring, engine plume, beacons and two shuttles, ringed gas giant and a lensing black hole |
 | 6 | 2:30 | Night race | Street race through a wet neon city: two rivals, traffic, two drifted corners, nitro finish; the round map and the rev counter show the car's real position, speed and gear, and the engine sound follows them |
 | 7 | 3:00 | Hall | Recessed tracery windows with leaded glass and matching light beams, ground fog, marble, Menger sponge |
 | 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
@@ -95,8 +95,8 @@ Not needed: the limit is 65,536 bytes. To shrink further, link the same object f
 
 ## Performance
 
-GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 2 to 17 ms. The forest (17 ms) and reef (13 ms)
-are the heaviest; the night race takes 7.5 to 9.7 ms. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
+GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 3 to 13 ms. The cathedral, reef, title and forest
+(12 to 13 ms) are the heaviest; the night race takes about 9 ms. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
 when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled above that.
 
 ## Audio
@@ -107,7 +107,7 @@ when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled
   saw pad, FM bell arpeggio, PWM lead, pipe organ and tower bell, risers, impacts, wind, bubbles, drips,
   car engine, tyres and passing traffic.
   Sawtooths are band-limited with PolyBLEP.
-- Sidechain ducking, ping-pong delay, Schroeder reverb (4 combs, 2 all-passes per side), soft clip.
+- Sidechain ducking, ping-pong delay, Schroeder reverb (8 combs, 2 all-passes per side), soft clip.
 - Am-F-C-G, with a different arrangement for each scene.
 
 The sound card position is the master clock (the Linux version of this is uncompiled). The shader's kick and snare envelopes come from the same
@@ -118,8 +118,8 @@ pattern functions that trigger the drums.
 - Cameras live in GLSL, so reprojection needs no matrix code or uploads.
 - One common shader chunk is passed to every program as the first source string.
 - No CRT: own sine, exp2 and PRNG; `memset`/`memcpy` are four lines.
-- `pack.py` strips comments and whitespace from the GLSL, shortens its names, then packs it (82 KB to 25 KB) with a small
-  context-mixing arithmetic coder: eight predictors blended by a tiny neural mixer. `src/unpack.h` undoes it at startup
+- `pack.py` strips comments and whitespace from the GLSL, shortens its names, then packs it (84 KB to 26 KB) with a small
+  context-mixing arithmetic coder: nine predictors blended by a tiny neural mixer. `src/unpack.h` undoes it at startup
   on both platforms and replaced MSZIP from `cabinet.dll`; that is what made room for the race.
 - Audio is precomputed, so there is no streaming thread or ring buffer on Windows.
 
