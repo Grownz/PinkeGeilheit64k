@@ -8,22 +8,31 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
 | 1 | 0:00 | Genesis | Animated Mandelbulb, ending on a slow zoom into it |
 | 2 | 0:30 | Grove | Mushroom forest in three sizes, water, god rays, spores |
 | 3 | 1:00 | Reef | Translucent moon jellyfish; clownfish, blue tang, Moorish idol, emperor angelfish, lionfish |
-| 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks |
-| 5 | 2:00 | Orbit | Station, ringed gas giant and a lensing black hole |
+| 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks, neon adverts in rusty steel frames; each car you hear is one passing the camera |
+| 5 | 2:00 | Orbit | Turning station with its full name on the rear of the ring, ringed gas giant and a lensing black hole |
 | 6 | 2:30 | Dream | Domain-warped gyroid volume, particle layers, video feedback |
-| 7 | 3:00 | Hall | Arched windows with matching light beams, marble, Menger sponge |
+| 7 | 3:00 | Hall | Recessed tracery windows with leaded glass and matching light beams, ground fog, marble, Menger sponge |
 | 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
-| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes |
+| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes; a choir and its conductor in cassocks and surplices |
 | 10 | 4:30 | Pinke Geilheit | The title rises letter by letter from pink liquid metal, dripping; grand finale |
 | | 5:00 | Credit | (c) Grownz, 2026, then black and exit |
 
 ## Run
 
-    demo.exe        fullscreen, Esc quits, +/- volume
+    demo.exe        fullscreen, Esc quits, +/- volume, F2 photo, F free camera
     demo.exe -w     1280x720 window, resizable
 
 Needs OpenGL 4.5. A pink bar shows while the 13 shaders compile, in parallel where the driver supports it
 (about 3 s on the first launch here, a little less once the driver has cached them).
+
+## Photo and free camera
+
+`F2` saves the current moment as `photo<n>.bmp` beside the demo: up to 3840x2160, every pixel shaded, 32 jittered
+passes. The picture pauses for a few seconds while it renders.
+
+`F` freezes the demo and lets you fly around: `WASD` move, `Q`/`E` down/up, `Shift` faster, drag with the left
+button or use the arrow keys to look, `N`/`B` next/previous scene. `F` again resumes. It also works during the
+credits, before the demo exits. Windows only.
 
 ## Updates and releases
 

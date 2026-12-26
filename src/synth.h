@@ -64,6 +64,42 @@ static float envAt(double t,int snare){
 }
 
 static float dl[2][3*SPS], comb[2][4][1700], cdamp[2][4], ap[2][2][600];
+static float chph[3][2], chf[3], chs[2][3][2], fxph, fxl, fxb;   // choir voices and filters; scene sounds
+// ---- city traffic: the cars of the shader's lanes, so a sound means a car going past the lens ----
+static float carGain,carPan,carT,carF;             // loudest passing car right now
+static int flr(float x){ int i=(int)x; return x<i?i-1:i; }
+static float h21c(float x,float y){ x=frc(x*123.34f); y=frc(y*456.21f); float d=x*(x+45.32f)+y*(y+45.32f); return frc((x+d)*(y+d)); }
+// one lane seen at time T: cars move towards dir along an axis on which the camera sits at "cam" and moves at "camv";
+// across = camera-to-lane distance squared, side = lane position to the left (+) of the camera, or 0 for crossing lanes
+static void carLane(float T,float cam,float camv,float dir,float seed,float speed,float gap,float across,float side){
+    float off=h21c(seed,3)*40, v=speed-camv*dir;
+    int id0=flr((cam*dir-T*speed+off)/gap);
+    for(int id=id0-1;id<=id0+1;id++){
+        float h=h21c((float)id,seed), ahead=(gap*(id+.75f-.5f*h)-off+T*speed)*dir-cam;
+        float d=ahead*dir, reach=1-across/3.2f, w=1-(d<0?-d:d)/(v*.28f);   // within 1.8 units, about half a second
+        if(reach<=0||w<=0||w*w*reach<=carGain) continue;
+        float pan=.5f-(side!=0?side:ahead)*.3f;
+        carGain=w*w*reach; carT=d/v; carPan=pan<0?0:pan>1?1:pan; carF=70+23*(float)(id&3);
+    }
+}
+static void cars(float u){
+    float T=90+u, k=(u-8)/20; k=k<0?0:k>1?1:k;
+    float x=sn(u*.15f/6.2831853f)*.3f, y=2.4f+k*k*(3-2*k)*15, z=u*4;
+    carGain=0;
+    for(int side=-1;side<=1;side+=2){
+        float dx=side*.55f-x, dy=.2f-y;
+        carLane(T,z,4,(float)side,(float)side,15,7,dx*dx+dy*dy,dx);
+        for(int lv=0;lv<4;lv++){
+            float ax=side*.85f-x, ay=3.6f+3.4f*lv-y;
+            carLane(T,z,4,(float)(lv&1?-side:side),side+lv*31.f,9+lv*3.f,8.5f-lv,ax*ax+ay*ay,ax);
+        }
+        for(int az=flr(z/8);az<=flr(z/8)+1;az++) for(int lc=0;lc<2;lc++){     // crossing streets
+            float cz=az*8+side*.6f-z, cy=5.3f+6.8f*lc-y;
+            carLane(T,x,0,(float)side,az*13.f+side+lc*57,11,9,cz*cz+cy*cy,0);
+        }
+    }
+}
+
 static void synth(short *out){
     static const int chord[4]={57,53,48,55}, third[4]={3,4,4,4};   // Am F C G
     static const int penta[5]={0,3,5,7,10};
@@ -222,6 +258,50 @@ static void synth(short *out){
             float bell=(sn(bf*a)+sn(bf*2.76f*a)*.5f*EXP(-a)+sn(bf*5.4f*a)*.25f*EXP(-3*a))*EXP(-1.1f*a)*(a<.003f?a*333:1)*.09f;
             L+=bell*.7f; R+=bell; rsend+=bell;
         }
+        // choir: saw voices through three vowel formants. In church it carries the pedal (up an octave),
+        // tenor and alto; in the finale the chord, swelling to the peak and dying away in the tail
+        if(s==8||(s==9&&b>=8)){
+            float g=s==8?(u<6?u/6:u>27?(30-u)/3:1)*.8f:tail?EXP(-.35f*u):b<12?(u-15)/7.5f:1;
+            float x[2]={0,0},vow=.5f+.5f*sn(tg*.11f);
+            for(int v=0;v<3;v++){
+                float want=s==8?odt[v]*SR*(v?1:4):hz(root+(v==0?maj:v==1?7:12));
+                chf[v]+=.0015f*(want-chf[v]);
+                for(int c=0;c<2;c++){
+                    float dt=chf[v]*(1+(c?.003f:-.003f)+.006f*sn(tg*(4.7f+v*.4f+c*.3f)))/SR;
+                    chph[v][c]=frc(chph[v][c]+dt); x[c]+=saw(chph[v][c],dt);
+                }
+            }
+            for(int c=0;c<2;c++){
+                float y=0;
+                for(int k=0;k<3;k++){
+                    float w=(k==0?420+330*vow:k==1?820+330*vow:2750)*(6.2832f/SR),*z=chs[c][k];
+                    z[0]+=w*z[1]; z[1]+=w*(x[c]-z[0]-.12f*z[1]);
+                    y+=z[1]*(k==0?1:k==1?.55f:.16f);
+                }
+                y*=g*(s==8?.034f:.024f);
+                if(c) R+=y; else L+=y;
+                rsend+=y*.8f;
+            }
+        }
+        if(s==6){ // whale song: three slow calls that rise and fall, moving with the whale from right to left
+            float c=u-7; while(c>=7.5f) c-=7.5f;
+            if(u>7&&u<29&&c<3.2f){
+                float a=c/3.2f,f=130+260*a*(1-a)+90*(a>.6f?(a-.6f):0)+6*sn(tg*6);
+                fxph=frc(fxph+f/SR);
+                float v=(sn(fxph)+.45f*sn(2*fxph)+.2f*sn(3*fxph+.3f*sn(tg*31)))*4*a*(1-a)*.16f, pan=.8f-.6f*(u-7)/22;
+                L+=v*(1-pan); R+=v*pan; rsend+=v*1.2f; send+=v*.4f;
+            }
+        }
+        if(s==2){ // flying traffic, pitch dropping as each car goes by
+            static float env,pan=.5f,dop=1,fq=93;
+            if(!(i&31)) cars(u);
+            env+=.003f*(carGain-env);
+            if(carGain>0){ float x=carT*3; pan+=.002f*(carPan-pan); dop=1-.16f*x/(1+(x<0?-x:x)); fq=carF; }
+            fxph=frc(fxph+fq*dop/SR);
+            fxl+=.09f*dop*fxb; fxb+=.09f*dop*(n-fxl-.4f*fxb);
+            float v=(saw(fxph,.005f)*.5f+fxb*.7f)*env*.7f;
+            L+=v*(1-pan); R+=v*pan; rsend+=v*.4f;
+        }
         // ping-pong delay (dotted 8th)
         {
             int p=i%(3*SPS);
@@ -235,8 +315,8 @@ static void synth(short *out){
             for(int v=0;v<4;v++){
                 int p=i%(clen[v]+c*31);
                 float d=comb[c][v][p];
-                cdamp[c][v]+=.6f*(d-cdamp[c][v]);
-                comb[c][v][p]=rsend*.22f+cdamp[c][v]*.86f;
+                cdamp[c][v]+=(s==8?.4f:.6f)*(d-cdamp[c][v]);
+                comb[c][v][p]=rsend*(s==8?.17f:.22f)+cdamp[c][v]*(s==8?.93f:.86f);
                 y+=d;
             }
             for(int v=0;v<2;v++){

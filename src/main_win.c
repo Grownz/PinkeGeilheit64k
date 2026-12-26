@@ -1,4 +1,4 @@
-// Windows x64 host, no CRT. ESC quits; +/- set the volume; "-w" runs in a 1280x720 window.
+// Windows x64 host, no CRT. ESC quits; +/- set the volume; F2 saves a still; F = free camera; "-w" runs in a 1280x720 window.
 // Debug build (/DDEBUG): space or P = pause, arrows = seek 5 s, D = next scene, R = restart, 0-3 = views, "-shot" renders stills.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -91,12 +91,27 @@ static LRESULT CALLBACK wndProc(HWND h,UINT m,WPARAM w,LPARAM l){
     return DefWindowProcA(h,m,w,l);
 }
 
-#ifdef DEBUG
 static unsigned char bmp[3840*2160*3];
 static void save(const char *name,const void *head,int hn,const void *data,int n){
     HANDLE f=CreateFileA(name,GENERIC_WRITE,0,0,CREATE_ALWAYS,0,0); DWORD w;
     WriteFile(f,head,hn,&w,0); WriteFile(f,data,n,&w,0); CloseHandle(f);
 }
+// F2: a supersampled still of the current moment, up to 3840x2160, written beside the demo
+static void photo(double t){
+    int ph=2160,pw=ph*W/H;
+    if(pw>3840){ pw=3840; ph=pw*H/W; }
+    pw&=~3; if(pw<128||ph<128) return;
+    float keep=prevT;
+    still(pw,ph,t,bmp);
+    prevT=keep;
+    int size=pw*ph*3;
+#pragma pack(push,1)
+    struct{ WORD t; DWORD s,r,o; BITMAPINFOHEADER i; } h={0x4D42,54+size,0,54,{40,pw,ph,1,24,0,size}};
+#pragma pack(pop)
+    char name[32]; wsprintfA(name,"photo%u.bmp",GetTickCount()); save(name,&h,54,bmp,size);
+}
+
+#ifdef DEBUG
 // render stills + GPU timings at fixed times, dump the soundtrack as WAV
 static void shots(HDC dc,const char *cmd_){
     static const float at[]={12,42,66,84,105,135,165,192,222,250,262,284,295};
@@ -133,11 +148,53 @@ static void shots(HDC dc,const char *cmd_){
 
 static int base,paused,audio;
 static double start,t;
+static int flying;
+static double flyFrom,lastStep;
+static POINT mouse;
+static int down(int key){ return GetAsyncKeyState(key)&0x8000; }
+// WASD move, Q/E down/up, shift faster, drag or arrow keys look, N/B next/previous scene
+static void steer(float dt){
+    static int held;
+    POINT p; GetCursorPos(&p);
+    float dx=(float)(p.x-mouse.x),dy=(float)(p.y-mouse.y); mouse=p;
+    int moved=0;
+    if(GetForegroundWindow()!=win) return;
+    int scene=(int)(t/30);
+    float v=dt*(scene==0?.8f:5)*(down(VK_SHIFT)?4:1),turn=dt*1.5f;
+    float yaw=0,pitch=0;
+    if(down(VK_LBUTTON)){ yaw=-dx*.004f; pitch=-dy*.004f; }
+    yaw+=turn*(!!down(VK_LEFT)-!!down(VK_RIGHT)); pitch+=turn*(!!down(VK_UP)-!!down(VK_DOWN));
+    int ahead=!!down('W')-!!down('S'),side=!!down('D')-!!down('A'),up=!!down('E')-!!down('Q');
+    moved=yaw!=0||pitch!=0||ahead||side||up;
+    fly[4]+=yaw; fly[5]+=pitch;
+    float s=sn(fly[4]/6.2832f),c=sn(fly[4]/6.2832f+.25f);
+    fly[0]+=(ahead*s-side*c)*v; fly[2]+=(ahead*c+side*s)*v; fly[1]+=up*v;
+    int next=down('N')?1:down('B')?9:0;
+    if(next&&!held){
+        t=(scene+next)%10*30+15;
+        fly[0]=fly[1]=fly[2]=fly[4]=fly[5]=0; moved=1;
+    }
+    held=next;
+    prevT=moved?1e9f:(float)t-.0001f; // still: accumulate; moving: drop the history
+}
+static void freeCamera(void){ // F: freeze the demo and look around; F again resumes where it was
+    flying=!flying;
+    if(flying){
+        flyFrom=t; if(t>=300) t=285;   // from the credits: the title scene
+        fly[0]=fly[1]=fly[2]=fly[4]=fly[5]=0; fly[3]=1;
+        GetCursorPos(&mouse); lastStep=qpc();
+        if(audio) waveOutPause(wo);
+    }else{
+        t=flyFrom; fly[3]=0;
+        if(!paused){ if(audio) waveOutRestart(wo); start=qpc()-t; }
+    }
+}
 static void step(void){
     RECT c; GetClientRect(win,&c);
     if(c.right<128||c.bottom<128){ Sleep(15); return; }      // minimised
     if(c.right!=W||c.bottom!=H) resize(c.right,c.bottom);
-    if(!paused){
+    if(flying){ double now=qpc(); steer((float)(now-lastStep)); lastStep=now; }
+    else if(!paused){
         t=qpc()-start;
         if(audio){ // the sound card is the master clock; QPC only smooths it
             MMTIME mt={TIME_SAMPLES};
@@ -201,8 +258,12 @@ void entry(void){
                 if(msg.wParam==VK_OEM_PLUS||msg.wParam==VK_ADD) volume(1);
                 if(msg.wParam==VK_OEM_MINUS||msg.wParam==VK_SUBTRACT) volume(-1);
             }
+            if(msg.message==WM_KEYDOWN&&!(msg.lParam&1<<30)){ // not on auto-repeat
+                if(msg.wParam=='F') freeCamera();
+                if(msg.wParam==VK_F2) photo(t);
+            }
 #ifdef DEBUG
-            if(msg.message==WM_KEYDOWN){
+            if(msg.message==WM_KEYDOWN&&!flying){
                 int k=(int)msg.wParam; double to=-1;
                 if(k>='0'&&k<='3') dbgView=k-'0';
                 if(k=='R') to=0;                              // restart

@@ -24,7 +24,8 @@
  X(void,BeginQuery,(unsigned,unsigned)) \
  X(void,EndQuery,(unsigned)) \
  X(void,GetQueryObjectuiv,(unsigned,unsigned,unsigned*)) \
- X(void,BlitFramebuffer,(int,int,int,int,int,int,int,int,unsigned,unsigned))
+ X(void,BlitFramebuffer,(int,int,int,int,int,int,int,int,unsigned,unsigned)) \
+ X(void,DeleteFramebuffers,(int,const unsigned*))
 #define DECL(r,n,a) static r (APIENTRY *gl##n##_) a;
 GLF(DECL)
 
@@ -32,6 +33,8 @@ enum{TAA=10,POST,TEXT};              // programs 0..9: one per scene id
 static unsigned prog[13],tex[4],fbo[4],query;
 static int W,H,frameNo,dbgView,queryBusy;
 static float scale,maxScale,prevT;
+static float fly[8];                  // free camera: x,y,z,on, yaw,pitch
+static unsigned target;               // framebuffer the final pass draws into (0 = the window)
 
 static unsigned shader[13];
 static void build(int i,const char *define,const char *body){ // returns at once when the driver compiles in parallel
@@ -123,6 +126,14 @@ static void initGL(int w,int h){ // the host provides fatal(), getProc() and pro
 
 static float halton(int i,int b){ float f=1,r=0; for(;i;i/=b){ f/=b; r+=f*(i%b); } return r; }
 
+static void uniforms(float t,float jx,float jy,float kick,float snare){
+    glUniform4f_(0,(float)W,(float)H,t,prevT);
+    glUniform4f_(1,jx,jy,kick,snare);
+    glUniform4f_(2,scale,(float)dbgView,(float)(frameNo&1023),0);
+    glUniform4f_(3,fly[0],fly[1],fly[2],fly[3]);
+    glUniform4f_(4,fly[4],fly[5],0,0);
+}
+
 static void frame(double time){
     float t=(float)time;
     // adaptive quality: keep the GPU frame around 14 ms
@@ -145,10 +156,8 @@ static void frame(double time){
     int two=t-30*slot>28.125f && slot<9;          // last bar: dissolve into the next scene
     for(int pass=0;pass<3;pass++){
         glUseProgram_(prog[pass==0?STYLE[slot]:pass==1?TAA:POST]);
-        glUniform4f_(0,(float)W,(float)H,t,prevT);
-        glUniform4f_(1,jx,jy,kick,snare);
-        glUniform4f_(2,scale,(float)dbgView,(float)(frameNo&1023),0);
-        glBindFramebuffer_(0x8D40,pass==2?0:pass==1?fbo[cur]:fbo[0]);
+        uniforms(t,jx,jy,kick,snare);
+        glBindFramebuffer_(0x8D40,pass==2?target:pass==1?fbo[cur]:fbo[0]);
         glViewport(0,0,pass?W:sw,pass?H:sh);
         if(pass==1){
             glActiveTexture_(0x84C1); glBindTexture(GL_TEXTURE_2D,tex[old]);
@@ -158,12 +167,28 @@ static void frame(double time){
         glRects(-1,-1,1,1);
         if(pass==0&&two){
             glUseProgram_(prog[STYLE[slot+1]]);
-            glUniform4f_(0,(float)W,(float)H,t,prevT);
-            glUniform4f_(1,jx,jy,kick,snare);
-            glUniform4f_(2,scale,(float)dbgView,(float)(frameNo&1023),0);
+            uniforms(t,jx,jy,kick,snare);
             glRects(-1,-1,1,1);
         }
     }
     if(timing){ glEndQuery_(0x88BF); queryBusy=1; }
     prevT=t; frameNo++;
+}
+
+// one frame rendered at pw x ph, every pixel shaded and 32 jittered passes accumulated; BGR rows out
+static void still(int pw,int ph,double time,void *pixels){
+    int w=W,h=H; unsigned t,f;
+    resize(pw,ph); float old=scale; scale=1;
+    glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
+    glTexStorage2D_(GL_TEXTURE_2D,1,0x8058 /*RGBA8*/,pw,ph);
+    glGenFramebuffers_(1,&f); glBindFramebuffer_(0x8D40,f);
+    glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,t,0);
+    target=f;
+    for(int i=0;i<32;i++){ prevT=(float)time-.001f; queryBusy=2; frame(time); glFinish(); }
+    glBindFramebuffer_(0x8D40,f);
+    glPixelStorei(GL_PACK_ALIGNMENT,4);
+    glReadPixels(0,0,pw,ph,0x80E0 /*BGR*/,GL_UNSIGNED_BYTE,pixels);
+    target=0; queryBusy=0;
+    glBindFramebuffer_(0x8D40,0); glDeleteFramebuffers_(1,&f); glDeleteTextures(1,&t);
+    scale=old; resize(w,h);
 }

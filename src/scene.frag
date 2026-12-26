@@ -242,6 +242,8 @@ Mat carPaint(float id){
  return m;
 }
 // ---- scene 2: megacity -----------------------------------------------------------
+// height of the advert hanging at z: above the camera's path as it passes, and fixed there
+float boardY(float z){return 5.4+smoothstep(8.,28.,z*.25)*15.;}
 vec2 city(vec3 p){
  vec2 res=vec2(p.y,6);
  vec2 c=floor(p.xz/8.),q=p.xz-c*8.-4.;
@@ -255,20 +257,37 @@ vec2 city(vec3 p){
  if(t<res.x){res=vec2(t,7);trap=h;}
  lim=min(lim,4.-max(abs(q.x),abs(q.y))+.15);
  traffic(p,res);
+ float zz=mod(p.z-4.,24.)-12.;                          // boards at z = 24k+16
+ if(abs(zz)>1.)res.x=min(res.x,abs(zz)-.6);else{
+  vec3 q=vec3(p.x,p.y-boardY(p.z-zz),zz);
+  float d=max(box(q,vec3(2.6,1.65,.09)),-box(q,vec3(2.34,1.39,.5)));
+  d=min(d,box(vec3(abs(q.x)-4.3,abs(q.y)-1.5,q.z),vec3(1.8,.055,.05))); // braces into the buildings
+  U(res,d,49);
+ }
  return res;
 }
 
 // ---- scene 4: cathedral ----------------------------------------------------------
+// the hall's windows: one outline for the stone (geometry), the glass and the light shafts
+float archD(float z,float y,float spring,float w,float off){ // pointed arch, open downwards
+ return y<spring?abs(z)-w:length(vec2(abs(z)+off,y-spring))-w-off;
+}
+float winOpening(float y,float zc){return max(archD(zc,y,3.15,1.25,.5),.95-y);}
+float winGlass(float y,float zc){ // negative where there is glass: two lancets under a quatrefoil
+ vec2 q=abs(vec2(zc,y-4.12));
+ float lancet=max(archD(abs(zc)-.59,y,2.95,.5,.35),.045-abs(y-2.2)); // with a transom
+ float foil=min(length(q-vec2(.2,0)),length(q-vec2(0,.2)))-.21;
+ return max(winOpening(y,zc)+.09,min(lancet,foil));
+}
 float window_(float y,float z){
  float zc=mod(z,6.)-3.;
- float a=length(vec2(zc,max(y-3.45,0.)))-1.15;
- float m=smoothstep(.015,-.015,max(a,.95-y));
- m*=smoothstep(.02,.08,abs(zc))*smoothstep(.02,.08,abs(fract(y*.8)-.5)); // mullions
- return m;
+ vec2 d=.5-abs(fract(vec2(y+zc,y-zc)*2.8)-.5);            // lead cames, a diamond lattice
+ return smoothstep(.012,-.012,winGlass(y,zc))*smoothstep(.02,.07,min(d.x,d.y));
 }
 vec3 hallGlass(float y,float z){ // one hue per window, small variation per pane
- vec2 g=floor(vec2(z*2.2+y,y*2.2-z));
- return .5+.5*cos(floor(z/6.)*2.4+h21(g)*1.3+vec3(0,2.1,4.2));
+ float zc=mod(z,6.)-3.;
+ vec2 g=floor(vec2(y+zc,y-zc)*2.8);
+ return .5+.5*cos(floor(z/6.)*2.4+h21(g)*1.7+vec3(0,2.1,4.2));
 }
 vec2 cathedral(vec3 p){
  vec2 res=vec2(p.y,10);
@@ -282,7 +301,13 @@ vec2 cathedral(vec3 p){
  float shell=max(vault,5.-p.y)*.8;
  float rib=max(min(abs(abs(zc)-3.)-.22,abs(abs(zc)-x*.48)*.9-.1),5.3-p.y); // above the ledge
  U(res,min(shell,max(rib,shell-.17)),11);
- U(res,8.-x,12);
+ if(x<7.1)res.x=min(res.x,7.2-x);else{                    // the window wall
+  float o=winOpening(p.y,zc);
+  U(res,max(7.65-x,min(-o,8.2-x)),12);                     // thick masonry with a deep reveal
+  U(res,max(max(o,-winGlass(p.y,zc)),abs(x-8.03)-.1),11);  // stone tracery
+  U(res,max(abs(o-.1)-.08,abs(x-7.64)-.1)-.015,11);        // moulded surround
+  U(res,box(vec3(x-7.55,p.y-.83,zc),vec3(.24,.06,1.5))-.02,11); // sill
+ }
  U(res,box(vec3(x-6.6,p.y-5.25,p.z),vec3(1.5,.3,1e5)),11); // gallery ledge
  // suspended Menger sponge
  vec3 m=vec3(p.x,p.y-4.9,mod(p.z,24.)-12.);
@@ -475,6 +500,21 @@ vec4 jellies(vec3 ro,vec3 rd,float tmax,float jit){
  return vec4(acc,tr);
 }
 
+// a whale crossing overhead from right to left, keeping pace with the camera
+vec3 whalePos(){float u=T-SEC*2.;return vec3((u-17.)*1.1,6.5+sin(u*.4)*.3,u+10.5);}
+float whale(vec3 p){
+ vec3 q=p-whalePos();
+ float far_=length(q)-6.; if(far_>.5)return far_;
+ float back=sat((2.-q.x)/6.);
+ q.y+=sin(q.x*.55+T*2.2)*.45*back*back;                  // the tail beats up and down
+ float h=sat((q.x+4.2)/7.4),r=mix(.16,1.15,sin(h*1.9))*(1.-.25*smoothstep(.85,1.,h));
+ float d=length(vec3(q.x-clamp(q.x,-4.2,3.2),q.y,q.z*1.12))-r;
+ vec3 k=vec3(q.x+4.6+abs(q.z)*.35,q.y,abs(q.z)-.6);      // fluke
+ d=smin(d,(length(k/vec3(.45,.09,.95))-1.)*.09,.25);
+ vec3 w=vec3(q.x-.7,q.y+.55,abs(q.z)-1.35);              // long flippers, angled down and back
+ w.x+=w.z*.55;w.y+=w.z*.45;
+ return smin(d,(length(w/vec3(.42,.08,.95))-1.)*.08,.2)*.85;
+}
 vec2 reef(vec3 p){
  float g=bed(p.xz); // evaluated once: objects stand on the local floor
  vec2 res=vec2((p.y-g)*.7,23);
@@ -515,6 +555,7 @@ vec2 reef(vec3 p){
   lim=min(lim,1.1-max(abs(p.x-mid.x),abs(p.z-mid.y))+.12);
  }
  fishes(p,res);
+ U(res,whale(p),29);
  return res;
 }
 float caustic(vec2 x){
@@ -538,14 +579,21 @@ vec2 station(vec3 p){
  if(bound>.5)return vec2(bound,20);
  vec3 q=p;q.xy*=rot(T*.14);
  float a=atan(q.y,q.x),r=length(q.xy);
- vec2 s=vec2(r-3.3,q.z);
- float seg_=step(.5,fract(a*3.8197));                     // 24 hull segments
- float ring=box(vec3(s,0),vec3(.24+.05*seg_,.38+.08*seg_,1))-.06;
- ring=min(ring,length(vec2(r-3.3,abs(q.z)-.55))-.035);    // guide rails
+ float edge=(.5-abs(fract(a*8.5944)-.5))*.11636*r;        // 54 hull segments: arc to the next joint
+ float ring=box(vec3(r-3.3,q.z,0),vec3(.3,.38,1))-.04;
+ ring=max(ring,min(.012-edge,ring+.04));                  // a shallow groove at every joint
+ ring=min(ring,length(vec2(abs(r-3.3)-.34,abs(q.z)-.3))-.035); // guide rails on the rims
  vec2 sp=abs(q.xy);if(sp.x<sp.y)sp=sp.yx;                 // four spokes
  float d=min(ring,max(length(vec2(sp.y,q.z))-.09,sp.x-3.3));
  float z=q.z,hub=max(r-.55-.12*step(.6,fract(z*2.2)),abs(z)-1.5);
  d=min(d,hub);
+ // the axis carries gear of its own, so its rotation shows over the whole length
+ float af=a-floor(a*1.2732+.5)/1.2732;                    // eight ribs
+ d=min(d,box(vec3(r*cos(af)-.66,r*sin(af),z),vec3(.07,.045,1.35)));
+ d=min(d,box(q-vec3(.82,0,-.95),vec3(.14,.2,.26))-.02);   // tanks and a mast on one side only
+ d=min(d,box(q-vec3(-.8,.12,.8),vec3(.12,.12,.34))-.05);
+ d=min(d,box(q-vec3(0,1.,1.2),vec3(.025,.4,.025)));
+ d=min(d,box(vec3(sp.x-.45,sp.y,z+2.4),vec3(.24,.025,.55))); // tail fins
  d=min(d,length(q-vec3(0,0,1.5))-.42);
  d=min(d,max(r-.03,abs(z-2.4)-.7));
  vec2 res=vec2(d*.8,20);
@@ -697,6 +745,83 @@ void organ(vec3 p,inout vec2 res){
  gold=min(gold,length(vec3(abs(p.x)-5.12,p.y-14.55,p.z-47.25))-.24);
  U(res,gold,13);
 }
+// ---- the choir: red cassocks, pleated white surplices, ruffs and open hymn books ----
+vec3 figQ;float figH,figPart,figLead; // of the figure nearest the last map() sample
+// q: feet at the origin, facing -z. parts: 0 cassock, 1 surplice, 2 skin, 3 hair, 4 cover, 5 page, 6 ruff
+float figPartOf; void F_(inout float d,float e,float part){if(e<d){d=e;figPartOf=part;}}
+float figure(vec3 q,float h,float lead_){
+ float d=length(q.xz*vec2(1,1.25))-mix(.23,.17,sat(q.y/.7));
+ d=max(d,max(q.y-.7,-q.y));figPartOf=0.;
+ float yy=sat((q.y-.5)/.8);
+ float s=length(q.xz*vec2(1,1.3))-mix(.26,.14,yy*yy)-.012*sin(atan(q.x,-q.z)*24.)*(1.-yy);
+ F_(d,max(s,max(q.y-1.31,.5-q.y))*.8,1.);
+ vec3 m=vec3(abs(q.x),q.y,q.z);
+ float swing=lead_*(.1+.09*sin(T*6.7+sign(q.x)*.8));      // the conductor beats time
+ vec3 a=vec3(.16,1.22,0),b=lead_>.5?vec3(.38,1.3+swing,.02-.22):vec3(.15,.93,-.19);
+ vec3 pa=m-a,ba=b-a;float k=sat(dot(pa,ba)/dot(ba,ba));
+ F_(d,(length(pa-ba*k)-mix(.06,.1,k))*.9,1.);              // wide sleeves
+ F_(d,length(m-(lead_>.5?b+vec3(.03,.09,-.02):vec3(.1,.97,-.27)))-.032,2.); // hands
+ F_(d,length(q-vec3(0,clamp(q.y,1.25,1.34),0))-.055,2.);    // neck
+ F_(d,length(vec2(length(q.xz)-.072,q.y-1.315))-.022-.004*sin(atan(q.x,q.z)*30.),6.);
+ vec3 v=q-vec3(0,1.46,-.005);
+ F_(d,(length(v/vec3(.092,.115,.098))-1.)*.09,2.);
+ float hair=length(v-vec3(0,.028,.014))-.108;
+ if(h>.72)hair=min(hair,length((q-vec3(0,clamp(q.y,1.28,1.46),.05))*vec3(1,1,1.4))-.095); // long hair
+ F_(d,max(hair,.108-length(q-vec3(0,1.44,-.11))),3.);
+ if(lead_<.5){                                             // the open book, tilted towards the face
+  vec3 c=q-vec3(0,1.02,-.28);c.yz*=rot(.65);c.y-=abs(c.x)*.3;
+  F_(d,box(c,vec3(.135,.012,.095)),4.);
+  F_(d,box(c-vec3(0,.017,0),vec3(.122,.008,.083)),5.);
+ }
+ return d;
+}
+void person(vec3 q,float h,float lead_,float size,inout vec2 res){
+ q/=size;
+ float d=figure(q,h,lead_)*size;
+ if(d<res.x){res=vec2(d,46);figQ=q;figH=h;figPart=figPartOf;figLead=lead_;}
+}
+// two arcs around the conductor, everyone facing them: boys in front, grown-ups on a step behind
+void singers(vec3 p,vec2 v,float row,inout vec2 res){
+ float R_=2.35+.7*row,step_=.245-.055*row,y=p.y-.12-.42*row;
+ float i=clamp(floor(atan(v.x,v.y)/step_-row*.5+.5),-7.-2.*row,7.+row),th=(i+row*.5)*step_;
+ vec2 o=vec2(sin(th),cos(th));
+ float h=h21(vec2(i,row*7.+3.));
+ vec3 q=vec3(dot(v,vec2(o.y,-o.x)),y,dot(v,o)-R_);
+ q.x+=sin(T*1.6+h*6.)*.012*q.y;                            // a slight sway as they sing
+ person(q,h,0.,.84+.14*row+.1*fract(h*7.),res);
+ U(res,max(abs(length(v)-R_)-.33,y),31);                   // the stone step they stand on
+}
+void choir(vec3 p,inout vec2 res){
+ vec2 v=p.xz-vec2(0,40.2);
+ float r=length(v),far_=max(max(2.-r,r-3.6),p.y-2.4);
+ if(r<1.)person(vec3(-v.x,p.y-.22,-v.y),.3,1.,1.08,res);   // the conductor, their back to us
+ else res.x=min(res.x,r-.75);
+ if(far_>.15){res.x=min(res.x,far_);return;}
+ singers(p,v,0.,res);
+ singers(p,v,1.,res);                                      // two calls: as a loop the back row went missing
+}
+Mat vestment(){
+ Mat m=Mat(vec3(.5),vec3(0),0.,.85,0.,0.);
+ vec3 q=figQ;int k=int(figPart);
+ vec3 red=vec3(.2,.006,.022),white=vec3(.78,.76,.72);
+ m.alb=k==0?red:k==1||k==6?white:k==4?vec3(.012,.13,.11):vec3(.82,.79,.68);
+ if(k==2){
+  m.alb=vec3(.62,.36,.25)*(.85+.3*fract(figH*3.));m.rough=.6;
+  if(q.z<-.06&&figLead<.5){
+   float open=.35+.65*abs(sin(T*4.19+figH*9.));            // singing
+   if(length((q.xy-vec2(0,1.418))/vec2(.024,.006+.018*open))<1.)m.alb=vec3(.05,.005,.008);
+   if(length(vec2(abs(q.x)-.033,(q.y-1.483)*1.6))<.012)m.alb=vec3(.03);
+  }
+ }
+ if(k==3)m.alb=fract(figH*13.)<.3?vec3(.42,.26,.08):fract(figH*13.)<.8?vec3(.09,.04,.015):vec3(.012);
+ if(k==5&&abs(q.x)>.012&&fract(q.y*95.+q.z*40.)<.35)m.alb*=.45;       // staves and words
+ if(k==1&&figLead>.5&&q.z>.03&&q.y>.82){                  // the hood: a red V edged in black
+  float e=abs(q.x)-(q.y-.86)*.4;
+  if(e<.035)m.alb=e<0.?vec3(.55,.01,.012):vec3(.008);
+ }
+ m.emi=m.alb*vec3(.13,.11,.09);                            // candle fill, so they read in the dim apse
+ return m;
+}
 vec2 dom(vec3 p){
  vec2 res=vec2(p.y,30);
  float x=abs(p.x),zc=mod(p.z,4.)-2.;
@@ -728,6 +853,8 @@ vec2 dom(vec3 p){
   d=min(d,box(vec3(abs(bx)-1.45,p.y-.5,mod(p.z+.05,1.4)-.7),vec3(.05,.5,.26)));   // ends
   U(res,d,32);
  }else if(p.z<39.)res.x=min(res.x,p.y-1.45);
+ float bz=abs(p.z-41.6)-2.3;
+ if(bz>.2||abs(p.x)>3.6)res.x=min(res.x,max(bz,abs(p.x)-3.4));else choir(p,res);
  // altar, reredos and candles
  U(res,min(box(p-vec3(0,.2,44.),vec3(3.2,.2,1.6)),box(p-vec3(0,1.,44.2),vec3(1.6,.6,.55))),31);
  U(res,box(p-vec3(0,1.72,44.2),vec3(1.7,.12,.6)),13);
@@ -929,12 +1056,14 @@ Mat material(float id,vec3 p,inout vec3 n){
  }else if(k==11){
   float f=vn(p.zy*6.+p.x*3.)*.5+vn(p.xz*19.+p.y*17.)*.5;
   m.alb=vec3(.38,.31,.24)*(.7+.5*f);m.rough=.65;n=relief(p,n);
- }else if(k==12){
+ }else if(S==4&&k==12){
   float w=window_(p.y,p.z);
   m.alb=vec3(.3,.24,.19);m.rough=.7;
-  if(w<.01)n=relief(p.zyx,n.zyx).zyx;
-  vec3 glass=hallGlass(p.y,p.z);
-  if(p.x>0.)m.emi=glass*w*2.2;else m.emi=glass*w*.5;
+  if(abs(n.x)>.7&&abs(p.x)<8.1)n=relief(p.zyx,n.zyx).zyx;
+  if(abs(p.x)>8.1){                                        // the glazing at the back of the reveal
+   m.alb=vec3(.02);m.rough=.2;
+   m.emi=hallGlass(p.y,p.z)*w*(p.x>0.?2.2:.5);
+  }
  }else if(k==13){m.alb=vec3(1,.72,.35);m.metal=1.;m.rough=.18;m.emi=vec3(1,.5,.15)*J.z*.25;}
  else if(k==14){
   float r=length(p.xz);
@@ -944,7 +1073,7 @@ Mat material(float id,vec3 p,inout vec3 n){
  }else if(k==15){m.alb=vec3(.55,.57,.62);m.metal=1.;m.rough=.22;m.film=.8;}
  else if(k==16){m.emi=vec3(8,3.5,1.5)*(.6+2.*J.z);}
  else if(k==17){m.alb=vec3(.9);m.metal=1.;m.rough=.05;}
- else if(k==20){
+ else if(S==7&&k==20){
   vec3 q=p;q.xy*=rot(T*.14);
   float a=atan(q.y,q.x),r=length(q.xy);
   vec2 g=floor(vec2(a*14.,q.z*9.+r*3.));
@@ -954,6 +1083,20 @@ Mat material(float id,vec3 p,inout vec3 n){
   vec2 w=fract(vec2(a*38.197,q.z*7.));
   m.emi=vec3(1.6,1.1,.6)*step(.55,h21(floor(vec2(a*38.197,q.z*7.))))*step(.25,w.x)*step(w.x,.75)*step(.3,w.y)*step(w.y,.7)*step(3.,r)*step(abs(q.z),.36);
   m.emi+=vec3(6,.3,.2)*step(length(vec2(fract(a*.6366+.5)-.5,q.z)),.05)*step(3.5,r)*(.3+J.z);
+  if(abs(r-3.3)<.3&&q.z<-.39){                             // rear faces: the station's name
+   const int NAME[54]=int[](0,1,2,3,4,-1,5,4,1,6,7,4,1,8,-1,9,10,11,12,4,-1,9,8,11,8,1,13,2,-1,1,14,-1,
+                            15,16,17,1,8,-1,18,14,-1,19,4,1,2,4,-1,20,13,14,-1,-1,-1,-1);
+   int c=NAME[int(mod(floor(a*8.5944),54.))];
+   m.alb=vec3(.035,.03,.045);m.metal=.6;m.rough=.35;m.emi=vec3(0);
+   if(c>=0){
+    // seen from behind, screen right is increasing angle and up is outwards; glyphs are a bit condensed
+    vec2 art=vec2(318.5+float(c%7)*117.,99.+float(c/7)*192.)
+            +vec2((fract(a*8.5944)-.5)*.384/.0032,-(r-3.3)/.0041);
+    vec2 w=vec2((art.x-666.)/80.,(530.-art.y)/80.+.15),uv=(w-vec2(-5.2,-.4))/vec2(10.4,7.2);
+    float ink=smoothstep(.008,-.008,textureLod(X,uv,0.).b);
+    m.alb=mix(m.alb,vec3(1,.08,.45),ink);m.emi=vec3(2.4,.04,1.)*ink;
+   }
+  }
  }else if(k==21){
   vec2 g=abs(fract(vec2(p.x*5.,p.z*5.))-.5);
   float line=step(.45,max(g.x,g.y));
@@ -969,7 +1112,12 @@ Mat material(float id,vec3 p,inout vec3 n){
   m.emi=c*smoothstep(.7,.85,vn(p.xy*11.+p.z*7.))*(.25+J.z);
  }else if(k==25){m.alb=vec3(.14,.32,.04);m.rough=.45;m.sss=1.;}
  else if(k==28){map(p);return fishSkin();}
- else if(k==30){
+ else if(k==29){ // whale: dark back, pale grooved belly
+  vec3 q=p-whalePos();
+  float belly=smoothstep(.1,-.45,q.y);
+  m.alb=mix(vec3(.05,.09,.14),vec3(.55,.62,.66)*(.7+.3*step(.3,fract(q.z*5.))),belly)*(.85+.3*vn(q.xz*3.));m.rough=.4;
+  m.emi=m.alb*vec3(.1,.3,.36);
+ }else if(k==30){
   vec2 g=vec2(p.x+p.z,p.x-p.z)*.9;
   float v=vn(p.xz*1.7+vn(p.xz*4.)*2.);
   m.alb=mix(vec3(.11,.075,.055),vec3(.36,.32,.26),mod(floor(g.x)+floor(g.y),2.))*(.75+.4*v);m.rough=.14;
@@ -982,6 +1130,11 @@ Mat material(float id,vec3 p,inout vec3 n){
   m.alb=vec3(.34,.3,.25)*(.75+.45*f);m.rough=.72;
   n=abs(n.x)>abs(n.z)?relief(p,n):relief(p.zyx,n.zyx).zyx;
  }else if(k==32){float f=vn(vec2(p.x*3.,(p.y+p.z)*40.));m.alb=vec3(.16,.07,.025)*(.6+.8*f);m.rough=.38;}
+ else if(S==2&&k==49){ // rusty steel
+  float r=smoothstep(.34,.66,vn(p.xy*5.+p.z*9.)*.65+vn(p.xy*21.+p.z*31.)*.35);
+  m.alb=mix(vec3(.12,.1,.09),vec3(.3,.1,.025)*(.6+.9*vn(p.xy*47.)),r);m.metal=mix(.7,.15,r);m.rough=mix(.35,.9,r);
+ }
+ else if(S==8&&k==46){map(p);return vestment();}
  else if(k==33){m.emi=vec3(9,4,1)*(.8+.4*vn(vec2(T*9.,p.x*7.)));}
  else if(k==34){m.alb=vec3(1,.11,.46);m.metal=1.;m.rough=.07;}
  else if(k==35){ // letters: the artwork's hatching while wet, then solid mirror-polished pink
@@ -1018,7 +1171,9 @@ vec3 brdf(Mat m,vec3 F0,vec3 n,vec3 v,vec3 l,float a){
 vec3 shaftVis(vec3 p){ // analytic occluders: cheap volumetric shadows
  vec3 L=normalize(SUN[S]);
  if(S==4){vec3 q=p+L*(8.-p.x)/L.x;float w=window_(q.y,q.z);return w>0.?w*hallGlass(q.y,q.z)*1.7:vec3(0);}
- if(S==6){vec3 q=p+L*(10.-p.y)/L.y;return vec3(.15+2.2*caustic(q.xz*.75));}
+ if(S==6){vec3 q=p+L*(10.-p.y)/L.y,w=whalePos();
+  float cover=p.y<w.y-1.5?smoothstep(1.35,.6,length((p+L*(w.y-p.y)/L.y-w).xz/vec2(3.4,1.))):0.;
+  return vec3(.15+2.2*caustic(q.xz*.75))*(1.-.85*cover);}
  if(S==8){float k=(4.95-p.x)/L.x;return k>0.?domGlass(p+L*k)*2.6:vec3(0);}
  vec3 q=p+L*(7.-p.y)/L.y;
  return vec3(smoothstep(.5,.66,vn(q.xz*.6+T*.03)*.75+vn(q.xz*2.1)*.25));
@@ -1070,8 +1225,9 @@ vec3 atmosphere(vec3 c,vec3 ro,vec3 rd,float t,float jit){
   float g=dot(rd,L),phase=.25+.75*pow(sat(g*.5+.5),5.);
   for(int i=0;i<(S==6?20:S==4?96:40);i++){
    vec3 p=ro+rd*(float(i)+jit)*dt;
-   float dens=S==1?.028+.16*exp(-max(p.y,0.)*1.4)*vn(p.xz*.4+vec2(T*.15,0)):S==4?.03:S==8?.011:.045;
-   vec3 in_=SUNC[S]*shaftVis(p)*(S==4?.25+.3*phase:phase)*(S==1?.9:S==4?1.1:S==8?.8:.45)+(S==1?vec3(.02,.09,.1):S==4?vec3(.025,.018,.015):S==8?vec3(.01,.008,.016):vec3(.004,.055,.09));
+   float fog=S==4?.55*exp(-max(p.y,0.)*2.4)*smoothstep(.25,.75,vn(p.xz*.5+vec2(T*.15,T*.06))*.7+vn(p.xz*1.4-T*.12)*.3):0.;
+   float dens=S==1?.028+.16*exp(-max(p.y,0.)*1.4)*vn(p.xz*.4+vec2(T*.15,0)):S==4?.03+fog:S==8?.011:.045;
+   vec3 in_=SUNC[S]*shaftVis(p)*(S==4?.25+.3*phase:phase)*(S==1?.9:S==4?1.1:S==8?.8:.45)+(S==1?vec3(.02,.09,.1):S==4?vec3(.025,.018,.015)+vec3(.2,.17,.19)*fog/(.03+fog):S==8?vec3(.01,.008,.016):vec3(.004,.055,.09));
    float tr=exp(-dens*dt);
    acc+=T_*in_*(1.-tr);T_*=tr;
   }
@@ -1094,6 +1250,36 @@ vec3 atmosphere(vec3 c,vec3 ro,vec3 rd,float t,float jit){
  return c;
 }
 
+// the title as a giant holographic advert hanging over the street (a foretaste of the ending)
+vec3 holo(vec3 ro,vec3 rd,float tmax,vec3 c){
+ if(rd.z<.05)return c;
+ float first=floor((ro.z-16.)/24.)+1.;
+ for(int i=3;i>=0;i--){ // far one first
+  float z=(first+float(i))*24.+16.,t=(z-ro.z)/rd.z;
+  if(t>tmax)continue;
+  vec3 h=ro+rd*t;
+  vec2 q=vec2(h.x,h.y-boardY(z));
+  if(abs(q.x)>2.34||abs(q.y)>1.39)continue;                // only inside the frame
+  vec2 a=vec2(-q.x,q.y)/.46+vec2(-.16,2.4),uv=(a-vec2(-5.2,-.4))/vec2(10.4,7.2); // looking up +z: mirror x
+  vec2 g=textureLod(X,uv,0.).rg;float d=min(g.r,g.g);
+  float flick=.85+.15*sin(T*31.+q.y*2.)*step(.6,fract(T*.7));
+  float lines=.6+.4*sin(q.y*38.-T*9.),fade=exp(-t*.012);
+  c*=1.-.88*fade;                                          // the tinted pane
+  c+=vec3(1,.05,.45)*(smoothstep(.05,-.05,d)*lines*1.5+exp(-max(d,0.)*6.)*.12)*flick*fade;
+ }
+ return c;
+}
+
+float smoke(vec3 ro,vec3 rd,float tmax){
+ float t=(44.-ro.z)/rd.z;
+ if(t<0.||t>tmax)return 0.;
+ vec3 h=ro+rd*t;
+ float y=h.y-2.72,k=clamp(floor(h.x/.55+.5),-3.,3.);
+ if(y<0.||y>2.2)return 0.;
+ float x=h.x-k*.55-sin(y*4.-T*1.7+k*2.)*.09*y-sin(y*9.-T*2.9+k)*.03*y;
+ return exp(-x*x/(.0006+.006*y*y))*(1.-y/2.2)*smoothstep(0.,.1,y)*(.4+.6*vn(vec2(y*5.-T*2.,k*7.)));
+}
+
 // particle field: one hashed grid per depth slice, analytically intersected
 vec3 sparks(vec3 ro,vec3 rd,float tmax){
  vec3 c=vec3(0);
@@ -1107,6 +1293,7 @@ vec3 sparks(vec3 ro,vec3 rd,float tmax){
   if(h>.82){
    vec2 o=.5+.3*sin(T*(.5+h)+h*vec2(40,71));
    float d=length(fract(x)-o)/1.4;
+   if(S==8){if(d<.05)c+=shaftVis(ro+rd*t)*.00004/(d*d+.00002*t)*exp(-t*.06);continue;}
    c+=(.5+.5*cos(h*30.+vec3(0,2,4)*(S==3?1.:.3)))*(S==1?vec3(.6,1.4,.7):S==6?vec3(.25,.45,.5):vec3(1.5))*.00012/(d*d+.00004*t)*exp(-t*.12);
   }
  }
@@ -1194,6 +1381,8 @@ void main(){
   o=p+n*.008;d=reflect(d,n);
  }
  if(S==6){vec4 jl=jellies(ro,rd,primary,jit);col=col*jl.a+jl.rgb;}
- if(S==1||S==6)col+=sparks(ro,rd,primary);
+ if(S==1||S==6||S==8)col+=sparks(ro,rd,primary);
+ if(S==2)col=holo(ro,rd,primary,col);
+ if(S==8)col=mix(col,vec3(.32,.3,.34),smoke(ro,rd,primary)*.55);
  O=vec4(clamp(col*fade,0.,1e3),primary); // keep glints inside half-float range
 }

@@ -37,7 +37,7 @@ void main(){
   float wc=(1.-k)/(1.+dot(c.rgb,vec3(.33))),wh=k/(1.+dot(h,vec3(.33)));
   o=(c.rgb*wc+h*wh)/(wc+wh);
  }
- if(S==3){ // video feedback: zoom + twist of last frame
+ if(S==3&&F.w==0.){ // video feedback: zoom + twist of last frame
   float s=clamp((T-R.w)*60.,0.,3.);                  // same trails at any frame rate
   vec2 f=(uv-.5)*rot(.012*s)*pow(.975,s)+.5;
   o=max(o,textureLod(H,f,0.).rgb*pow(vec3(.8,.77,.86)*(.86+.1*J.z),vec3(s)));
