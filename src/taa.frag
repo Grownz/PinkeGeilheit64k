@@ -22,9 +22,10 @@ void main(){
   mn=min(mn,s.rgb);mx=max(mx,s.rgb);d=min(d,s.a);
  }
  int S=sceneAt(uv,T);
- vec3 ro,ta,po,pa;camera(S,T,ro,ta);camera(S,R.w,po,pa);
+ vec3 ro,ta,po,pa;camera(S,T,ro,ta);
  vec3 rd=rayDir(uv,basis(ro,ta),lens(S,T));
- vec2 pu=project(ro+rd*d-po,basis(po,pa),lens(S,R.w));
+ camera(S,R.w,po,pa);
+ vec2 pu=project(last(ro+rd*dist(d),d)-po,basis(po,pa),lens(S,R.w));
  bool ok=all(equal(pu,clamp(pu,0.,1.)))&&R.w<T&&sceneAt(uv,R.w)==S;
  vec3 o=c.rgb;
  if(ok&&Q.y==0.){
@@ -33,15 +34,11 @@ void main(){
   h=clamp(h,mn-pad,mx+pad);
   float vel=length((pu-uv)*R.xy);
   float k=mix(.92,.75,sat(vel/20.));
+  if(SC==3&&S==3)k=dist(textureLod(H,pu,0.).a)<.7*dist(d)?0.:k-.14; // 0: something fast just uncovered this spot
   // luminance-weighted blend suppresses fireflies
   float wc=(1.-k)/(1.+dot(c.rgb,vec3(.33))),wh=k/(1.+dot(h,vec3(.33)));
   o=(c.rgb*wc+h*wh)/(wc+wh);
  }
- if(S==3&&F.w==0.){ // video feedback: zoom + twist of last frame
-  float s=clamp((T-R.w)*60.,0.,3.);                  // same trails at any frame rate
-  vec2 f=(uv-.5)*rot(.012*s)*pow(.975,s)+.5;
-  o=max(o,textureLod(H,f,0.).rgb*pow(vec3(.8,.77,.86)*(.86+.1*J.z),vec3(s)));
- }
  if(any(isnan(o)))o=vec3(0);
- O=vec4(o,c.a);
+ O=vec4(o,SC==3&&S==3?d:c.a);
 }

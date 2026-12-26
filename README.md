@@ -1,7 +1,7 @@
 # demo: a 64K intro
 
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
-`demo.exe` is **40,960 bytes**, built with plain MSVC and no packer.
+`demo.exe` is **64,000 bytes**, built with plain MSVC and no packer.
 
 | No. | Time | Scene | Shows |
 |-----|------|-------|-------|
@@ -10,7 +10,7 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
 | 3 | 1:00 | Reef | Translucent moon jellyfish; clownfish, blue tang, Moorish idol, emperor angelfish, lionfish |
 | 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks, neon adverts in rusty steel frames; each car you hear is one passing the camera |
 | 5 | 2:00 | Orbit | Turning station with its full name on the rear of the ring, ringed gas giant and a lensing black hole |
-| 6 | 2:30 | Dream | Domain-warped gyroid volume, particle layers, video feedback |
+| 6 | 2:30 | Night race | Street race through a wet neon city: two rivals, traffic, two drifted corners, nitro finish; the round map and the rev counter show the car's real position, speed and gear, and the engine sound follows them |
 | 7 | 3:00 | Hall | Recessed tracery windows with leaded glass and matching light beams, ground fog, marble, Menger sponge |
 | 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
 | 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes; a choir and its conductor in cassocks and surplices |
@@ -22,7 +22,7 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
     demo.exe        fullscreen, Esc quits, +/- volume, F2 photo, F free camera
     demo.exe -w     1280x720 window, resizable
 
-Needs OpenGL 4.5. A pink bar shows while the 13 shaders compile, in parallel where the driver supports it
+Needs OpenGL 4.5. A pink bar shows while the 15 shaders compile, in parallel where the driver supports it
 (about 3 s on the first launch here, a little less once the driver has cached them).
 
 ## Photo and free camera
@@ -32,7 +32,7 @@ passes. The picture pauses for a few seconds while it renders.
 
 `F` freezes the demo and lets you fly around: `WASD` move, `Q`/`E` down/up, `Shift` faster, drag with the left
 button or use the arrow keys to look, `N`/`B` next/previous scene. `F` again resumes. It also works during the
-credits, before the demo exits. Windows only.
+credits, before the demo exits. The race hides its map and gauges meanwhile. Windows only.
 
 ## Updates and releases
 
@@ -63,7 +63,7 @@ been compiled or run; only `synth.h` was compiled and run under WSL.
 Not needed: the limit is 65,536 bytes. To shrink further, link the same object file with
 [Crinkler](https://github.com/runestubbe/Crinkler) in place of `link` (not installed or tested here):
 
-    crinkler /ENTRY:entry /SUBSYSTEM:WINDOWS /COMPMODE:SLOW /OUT:demo.exe build\demo.obj kernel32.lib user32.lib gdi32.lib opengl32.lib winmm.lib cabinet.lib
+    crinkler /ENTRY:entry /SUBSYSTEM:WINDOWS /COMPMODE:SLOW /OUT:demo.exe build\demo.obj kernel32.lib user32.lib gdi32.lib opengl32.lib winmm.lib winhttp.lib bcrypt.lib
 
 ## Rendering
 
@@ -85,6 +85,10 @@ Not needed: the limit is 65,536 bytes. To shrink further, link the same object f
   upsamples when the adaptive scale drops.
 - **Post:** camera motion blur and depth of field in one gather, mip-chain bloom, anamorphic streak,
   chromatic aberration on the snare, ACES, per-scene grade, grain.
+- **Night race:** everything that moves lives in street coordinates (distance along the route, offset from its centre), and
+  distance and speed are closed-form, so map, gauges, sound and seeking need no simulation state. The road plane is
+  intersected analytically; only the nearest car runs the detailed distance field. Moving cars carry their own motion
+  into the temporal pass and the motion blur; the map and gauges are drawn after both, so they stay sharp.
 - **Transitions:** the last bar of a scene dissolves into the next. Each pixel shades only one of the two.
 - **Title:** the lettering outlines are polygons, baked once into a 2D distance texture and extruded
   with a ridged profile.
@@ -92,7 +96,7 @@ Not needed: the limit is 65,536 bytes. To shrink further, link the same object f
 ## Performance
 
 GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 2 to 17 ms. The forest (17 ms) and reef (13 ms)
-are the heaviest. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
+are the heaviest; the night race takes 7.5 to 9.7 ms. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
 when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled above that.
 
 ## Audio
@@ -100,7 +104,8 @@ when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled
 `synth.h` renders all 306 s into memory before playback (48 kHz stereo).
 
 - Kick (swept sine), snare, Euclidean hi-hats, saw+sub bass through a state-variable filter, detuned
-  saw pad, FM bell arpeggio, PWM lead, pipe organ and tower bell, risers, impacts, wind, bubbles, drips.
+  saw pad, FM bell arpeggio, PWM lead, pipe organ and tower bell, risers, impacts, wind, bubbles, drips,
+  car engine, tyres and passing traffic.
   Sawtooths are band-limited with PolyBLEP.
 - Sidechain ducking, ping-pong delay, Schroeder reverb (4 combs, 2 all-passes per side), soft clip.
 - Am-F-C-G, with a different arrangement for each scene.
@@ -113,18 +118,20 @@ pattern functions that trigger the drums.
 - Cameras live in GLSL, so reprojection needs no matrix code or uploads.
 - One common shader chunk is passed to every program as the first source string.
 - No CRT: own sine, exp2 and PRNG; `memset`/`memcpy` are four lines.
-- `pack.py` strips comments and whitespace from the GLSL, then MSZIP-compresses it (54 KB to 21 KB). The
-  program unpacks it with `cabinet.dll`, part of Windows. Linux embeds it uncompressed.
+- `pack.py` strips comments and whitespace from the GLSL, shortens its names, then packs it (82 KB to 25 KB) with a small
+  context-mixing arithmetic coder: eight predictors blended by a tiny neural mixer. `src/unpack.h` undoes it at startup
+  on both platforms and replaced MSZIP from `cabinet.dll`; that is what made room for the race.
 - Audio is precomputed, so there is no streaming thread or ring buffer on Windows.
 
 ## Layout
 
     src/common.glsl  uniforms, timeline, cameras
     src/scene.frag   SDF scenes, materials, lighting, volumetrics
-    src/taa.frag     temporal resolve and feedback
+    src/taa.frag     temporal resolve
     src/post.frag    post stack
     src/text.frag    title lettering
     src/synth.h      music and sound effects
+    src/unpack.h     shader text decompressor
     src/demo.h       GL setup and frame loop (portable)
     src/main_win.c   Win32 host          src/main_linux.c  X11/ALSA host
 
@@ -144,4 +151,4 @@ pattern functions that trigger the drums.
 ## Not done
 
 No rasterised or meshlet geometry, multiple importance sampling, SSGI or voxel cone tracing, clearcoat or
-anisotropy, per-object motion blur, FXAA/SMAA fallback, or Linux fullscreen.
+anisotropy, per-object motion blur outside the race, FXAA/SMAA fallback, or Linux fullscreen.

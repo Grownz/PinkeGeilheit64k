@@ -1,11 +1,11 @@
 // Scene pass: SDF sphere tracing + PBR. Output rgb = linear HDR radiance, a = hit distance.
 out vec4 O;
-layout(binding=2) uniform sampler2D X; // title lettering, baked once by text.frag
 const int S=SC; // one program per scene: the compiler strips every other scene
 float trap;     // orbit trap / per-object id written by map()
 float gJit,gT,gPix=1.; // gPix: shrinks tolerances while zoomed
 vec3 gCam;  // per-pixel jitter; distance of the point being shaded
 vec3 gRd;
+bool mirror;    // shading a reflection: the race skips what it can
 float lim;      // max step before leaving a repetition cell (never used as a distance)
 vec3 bulbC;
 
@@ -14,8 +14,8 @@ struct Mat{vec3 alb,emi;float metal,rough,sss,film;};
 // ---- per-scene environment (also the IBL source) ------------------------------
 const vec3 SUN[10]=vec3[](vec3(.6,.6,.5),vec3(-.35,.55,.75),vec3(.3,.22,.93),vec3(0,1,0),vec3(.78,.58,.22),vec3(.4,.7,-.5),vec3(.25,.93,.27),vec3(.75,.35,-.4),vec3(.82,.52,.22),vec3(.3,.65,.7));
 const vec3 SUNC[10]=vec3[](vec3(3.2,2.6,2.2),vec3(1.4,2.2,3.2),vec3(3.5,1.5,.7),vec3(0),vec3(5,3.6,2.2),vec3(1.2,1.4,2.2),vec3(1.1,2.4,2.6),vec3(3.6,3.1,2.6),vec3(5.5,4.6,3.6),vec3(2.4,1.7,2.2));
-const vec3 ZEN[10]=vec3[](vec3(.004,.006,.02),vec3(.008,.02,.06),vec3(.02,.04,.12),vec3(0),vec3(.05,.045,.06),vec3(.004,.003,.015),vec3(.03,.22,.33),vec3(.001,.001,.004),vec3(.03,.03,.055),vec3(0));
-const vec3 HOR[10]=vec3[](vec3(.07,.03,.1),vec3(.03,.13,.17),vec3(.55,.16,.12),vec3(0),vec3(.16,.11,.08),vec3(.09,.02,.11),vec3(.004,.06,.11),vec3(.004,.004,.012),vec3(.09,.07,.075),vec3(.004,0,.003));
+const vec3 ZEN[10]=vec3[](vec3(.004,.006,.02),vec3(.008,.02,.06),vec3(.02,.04,.12),vec3(.002,.004,.012),vec3(.05,.045,.06),vec3(.004,.003,.015),vec3(.03,.22,.33),vec3(.001,.001,.004),vec3(.03,.03,.055),vec3(0));
+const vec3 HOR[10]=vec3[](vec3(.07,.03,.1),vec3(.03,.13,.17),vec3(.55,.16,.12),vec3(.03,.016,.024),vec3(.16,.11,.08),vec3(.09,.02,.11),vec3(.004,.06,.11),vec3(.004,.004,.012),vec3(.09,.07,.075),vec3(.004,0,.003));
 
 // ---- scene 7 backdrop: ringed gas giant, fully analytic (also its own IBL) ---------
 const vec3 PC=vec3(-48,-38,135),RN=vec3(.146,.959,-.243);
@@ -119,6 +119,7 @@ vec3 env(vec3 d,float r){
  return c;
 }
 
+const int NAMES[30]=int[](15,12,4,11,2,20,4,6,13,2,0,4,11,16,6,5,16,11,2,19,20,13,8,4,6,0,1,2,3,4); // Ocean, Melon, Pearl, Grand, Motel, Pinke
 // ---- SDF primitives -------------------------------------------------------------
 float box(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.);}
 float smin(float a,float b,float k){float h=sat(.5+.5*(b-a)/k);return mix(b,a,h)-k*h*(1.-h);}
@@ -265,6 +266,232 @@ vec2 city(vec3 p){
   U(res,d,49);
  }
  return res;
+}
+
+// ---- scene 3: the night race ------------------------------------------------------------
+// The street grid is folded: one octant of one crossing holds every lamp, palm and kerb of the city.
+const float FLOW=13.,GAP=15.;           // speed of the ordinary traffic and its spacing, both ways
+// solved offline so that nobody drives through anybody: 2 bits per car in our direction (its lane, 3 = none), and
+// the cars that jump the red light right in front of us: arc length, time in the middle of the street, direction
+const uint LANES[3]=uint[](0x5d3777aeu,0x68157c35u,0xa145c27u);
+const vec3 CROSS[4]=vec3[](vec3(96.9,4.95,-1),vec3(282.38,14.27,1),vec3(471.46,22.55,-1),vec3(613.66,25.8,1));
+vec4 RP[3];float U_;                    // the racers: position, cosine and sine of the yaw; seconds into the scene
+bool paved=true;                        // the road plane is part of map(); primary rays meet it analytically instead
+vec3 local(vec3 p,vec4 c){vec2 d=p.xz-c.xy;return vec3(-dot(d,c.zw),p.y,dot(d,vec2(-c.w,c.z)));} // into a racer's frame
+float smax(float a,float b,float k){return -smin(-a,-b,k);}
+// q: x to the right, y up, z forward; 2.2 long. kind 0-2: racers, 3: taxi, 4 up: ordinary cars, negative: oncoming, +.5: neither
+float carD; // distance to the box of the nearest car; only that one is worth its full shape
+void offer(vec3 q,float kind){
+ float e=max(max(abs(q.x)-.55,abs(q.z)-1.2),q.y-.85);
+ if(e<carD){carD=e;carQ=q;carK=kind;}
+}
+float coupe(vec3 q,float kind){
+ vec3 w=vec3(abs(q.x),q.y,q.z),b=w;
+ bool racing=abs(kind)<2.5;
+ float tall=racing?0.:.07,z=q.z;
+ b.x+=.09*smoothstep(.6,1.15,abs(z))+max(q.y-.3,0.)*.2;
+ float d=box(b-vec3(0,.255,0),vec3(.37,.1,.99))-.085;
+ d=smax(d,q.y-.445+.11*smoothstep(.15,1.1,z)-.02*smoothstep(-.6,-1.,z),.04);          // the bonnet falls away
+ float c=smax(dot(vec2(z-.5,q.y-.4),vec2(.5,.87)),dot(vec2(z+(racing?.93:.8),q.y-.44),racing?vec2(-.36,.93):vec2(-.6,.8)),.05);
+ c=smax(smax(c-tall*.7,q.y-.62-tall,.05),w.x-.385+(q.y-.42)*.5,.05);
+ d=smin(d,max(c,.41-q.y),.025);
+ float wz=abs(z)-.67,arch=length(vec2(wz,q.y-.17));
+ d=smax(d,-max(arch-.205,.3-w.x),.015);
+ d=min(d,max(arch-.17,abs(w.x-.37)-.065));
+ d=min(d,length(vec3(w.x-.45,q.y-.46,z-.3)/vec3(1,.7,.7))-.05);                         // mirrors
+ if(racing){
+  d=min(d,min(box(w-vec3(0,.6,-1.),vec3(.4,.008,.085)),box(w-vec3(.3,.52,-.98),vec3(.012,.08,.05)))-.006); // wing
+  d=min(d,box(w-vec3(0,.085,0),vec3(.4,.01,1.04)));                                    // skirts and splitter
+ }
+ if(int(abs(kind))==3)d=min(d,box(q-vec3(0,.73,-.05),vec3(.11,.035,.05))-.01);
+ return d*.85;
+}
+vec3 crosser(vec3 r,float y){vec3 k=CROSS[U_<8.?0:U_<18.5?1:U_<24.2?2:3];return vec3((k.x-r.x)*k.z,y,r.y*k.z-(U_-k.y)*12.);}
+float carKind(float h){return h<.22?3.:4.+floor(h*40.);}
+// ordinary traffic near route position r: the car's own frame (w = its hash, or -1 for none). dir +1 with us, -1 against
+vec4 flow(vec3 r,float y,float dir){
+ float s=(r.x-dir*FLOW*U_)/GAP,id=floor(s),h=h21(vec2(id,dir));
+ int i=int(id)+4;
+ float lane=dir>0.?(i<0||i>47?3.:float(LANES[i>>4]>>(i&15)*2&3u)):h>.75?3.:floor(h*4.);
+ return vec4(dir*(r.y-dir*(.9+1.75*lane)),y,dir*(s-id-.5)*GAP*r.z,lane>2.5?-1.:fract(h*13.));
+}
+vec2 fold(vec2 q){q=abs(q);return q.x>q.y?q.yx:q;}   // x: from the street's axis, y: along it from the crossing
+vec3 blade(vec2 b){b=abs(b)-8.;return b.x>b.y?vec3(b.x,0,b.y):vec3(b.y,0,b.x);}
+float kerbDist(vec2 q){return length(max(7.25-abs(q),0.))-2.;} // negative on the pavement
+vec2 race3(vec3 p){
+ vec2 q=mod(p.xz+24.,48.)-24.,a=fold(q);
+ // road, and the pavement with its rounded corners
+ vec2 res=vec2(paved?p.y:9.,50);
+ U(res,max(kerbDist(q),p.y-.07),51);
+ // buildings: four lots to a block
+ vec2 c=floor(p.xz/48.),b=p.xz-c*48.-24.,lot=c*2.+step(0.,b);
+ float h=h21(lot),h2=fract(h*17.),H=h<.12?.55:5.+26.*h2*h2;
+ vec3 l=vec3(abs(b.x)-8.,p.y,abs(b.y)-8.);
+ float t=box(l,vec3(7.8,min(H,2.6+2.*h),7.8));
+ if(h>.12){
+  t=min(t,box(l,vec3(5.+2.7*fract(h*31.),H,5.+2.7*fract(h*47.))));
+  t=min(t,box(l-vec3(1,H,-1),vec3(2,1.,1.5)));
+ }
+ if(t<res.x){res=vec2(t,h<.12?51:52);trap=h;}
+ l=blade(b);l.y=p.y;                                                                       // neon signs across the pavement
+ if(h>.4)U(res,box(l-vec3(8.35,4.6,-1.5),vec3(.42,1.9,.06)),59);
+ float far_=max(abs(b.x),abs(b.y));                                                       // the next lot or block may be nearer
+ lim=min(lim,min(30.-far_,max(min(abs(b.x),abs(b.y))+.3,far_-16.9)));
+ if(p.y<8.){
+  float n=clamp(floor(a.y/12.+.5),1.,2.)*12.,z=a.y-n;
+  float d=length(vec2(a.x-5.8,z))-.05-.05*step(p.y,.6);                                // lamp post, arm and head
+  d=min(max(d,p.y-4.7),length(vec3(a.x-clamp(a.x,3.6,5.8),p.y-4.7-(5.8-clamp(a.x,3.6,5.8))*.08,z))-.03);
+  U(res,d,53);U(res,box(vec3(a.x-3.6,p.y-4.85,z),vec3(.3,.03,.1))-.02,54);
+  // palms
+  vec3 m=vec3(a.x-6.4,p.y,a.y-18.);
+  float ph=4.6;
+  m.x+=.05*sin(p.y*.6);
+  float tr=length(m.xz)-.09-.05*smoothstep(1.,0.,p.y);
+  U(res,max(tr,p.y-ph)*.9,55);
+  m.y-=ph;
+  float cr=length(m)-1.75;
+  if(cr>.2)res.x=min(res.x,cr);else{
+   float an=atan(m.z,m.x)*1.75,k=floor(an+.5),r=length(m.xz),up=.35*sin(k*2.6);
+   an=(an-k)/1.75*r;
+   float yy=m.y-(.75+up)*r+(.62+.25*up)*r*r-.05,wd=.17*sat(r*5.)*smoothstep(1.7,.6,r)*(.6+.4*abs(sin(r*34.)));
+   U(res,max(length(vec2(max(abs(an)-wd,0.),yy+abs(an)*.7))-.012,r-1.65)*.5,56);
+  }
+  vec3 w=vec3(a.x-6.9,p.y,a.y-10.2);                                                      // somebody waits to cross
+  if(p.y<1.2&&h21(floor((p.xz+24.)/48.)*2.+step(0.,q)+9.)>.45){
+   float leg=length(vec3(abs(w.x)-.055,w.y-clamp(w.y,0.,.42),w.z))-.045;
+   leg=smin(leg,length(w*vec3(1,.5,1.3)-vec3(0,.3,0))-.125,.05);
+   U(res,min(leg,length(w-vec3(0,.84,0))-.065),60);
+  }
+  // signal mast at every corner: an arm with two heads and the street's name
+  vec2 e=q.x*q.y>0.?vec2(-q.y,q.x):q;if(e.x>0.)e=-e;
+  vec3 g=vec3(e.x+5.95,p.y,e.y-5.95);
+  d=min(max(length(g.xz)-.07,p.y-3.7),length(vec3(g.x-clamp(g.x,0.,4.4),p.y-3.5,g.z))-.035);
+  U(res,d,53);
+  U(res,min(box(vec3(abs(g.x-3.2)-1.,p.y-3.4,g.z+.06),vec3(.1,.27,.07)),box(vec3(g.x-1.1,p.y-3.62,g.z+.05),vec3(.62,.13,.015))),58);
+ }else res.x=min(res.x,p.y-6.7);
+ // everything on wheels
+ if(p.y>1.1)res.x=min(res.x,p.y-.9);else{
+  carD=9.;
+  for(int i=0;i<3;i++)offer(local(p,RP[i]),float(i));
+  vec3 r=route(p.xz);
+  offer(crosser(r,p.y),3.5);
+  // the side streets wait at the red light. e: to the right of the route and along it, from the crossing
+  vec2 cr=floor((p.xz+24.)/48.),e=abs(p.z-192.)<24.&&abs(p.x+96.)<89.?-q.yx:vec2(-q.x,q.y);
+  float sg=sign(e.x),n=clamp(floor((e.x*sg-8.)/2.9),0.,2.),hw=h21(cr*7.+vec2(n,sg)),z;e*=sg;z=9.2+2.9*n-e.x;
+  if(hw<.65&&!(cr.y==4.&&abs(cr.x+2.)==2.))offer(vec3(e.y-2.65-1.75*step(.33,hw),p.y,z),carKind(fract(hw*13.))+.5);
+  if(abs(z)<1.46)lim=min(lim,max(1.75-abs(z),abs(e.y-3.5)-2.));
+  if(abs(r.y)>6.)carD=min(carD,abs(r.y)-5.2);else{
+   vec4 f=flow(r,p.y,1.);if(f.w>=0.)offer(f.xyz,carKind(f.w));
+   lim=min(lim,max(GAP*.5-abs(f.z),-2.)+3.);
+   f=flow(r,p.y,-1.);if(f.w>=0.)offer(f.xyz,-carKind(f.w));
+   lim=min(lim,max(GAP*.5-abs(f.z),-2.)+3.);
+  }
+  if(carD>.15)res.x=min(res.x,carD);else U(res,coupe(carQ,carK),57);
+ }
+ return res;
+}
+vec3 lampAt(vec3 p,int i,out float on){ // from p to one of the four street lamps around it
+ vec2 q=mod(p.xz+24.,48.)-24.;bool sw=abs(q.x)>abs(q.y);if(sw)q=q.yx;
+ float n=floor(q.y/12.)+float(i&1);
+ vec2 d=vec2(float(i&2)*3.6-3.6-q.x,n*12.-q.y);
+ on=mod(n,4.)==0.?0.:pow(1.-d.y*d.y/144.,2.);              // gone before the next one takes over
+ return vec3(sw?d.yx:d,4.75-p.y).xzy;
+}
+const vec3 SODIUM=vec3(1,.66,.34);
+// headlight pool in front of a car and the red of its tail lamps, for a point in the car's frame
+vec3 carGlow(vec3 q,float brake){
+ float z=max(q.z-1.,0.),x=abs(q.x);
+ vec3 c=vec3(1,.93,.8)*3.*smoothstep(0.,1.2,z)*exp(-x*x/(.2+.05*z*z)-z*.13);
+ z=max(-1.05-q.z,-.2);
+ return c+vec3(1,.03,.015)*brake*smoothstep(-.2,.15,z)*exp(-x*x*1.4-z*1.3);
+}
+vec3 allGlow(vec3 p){
+ vec3 r=route(p.xz),c=vec3(0);float br=race(U_-.05).y-race(U_+.05).y;
+ for(int i=0;i<3;i++){
+  vec3 q=local(p,RP[i]);
+  c+=carGlow(q,br>.1?3.:1.);
+  q=max(abs(q)-vec3(.3,0,.8),0.);
+  c+=(i==0?vec3(1,.05,.45):i==1?vec3(.05,.7,1):vec3(.2,1,.1))*1.6*exp(-dot(q,q)*9.); // neon under the sills
+ }
+ c+=carGlow(crosser(r,p.y),1.);
+ if(abs(r.y)<6.){vec4 f=flow(r,p.y,1.);c+=carGlow(f.xyz,1.)*step(0.,f.w)*smoothstep(7.5,4.,abs(f.z));f=flow(r,p.y,-1.);c+=carGlow(f.xyz,1.)*step(0.,f.w)*smoothstep(7.5,4.,abs(f.z));}
+ return c;
+}
+Mat raceMat(int k,vec3 p,inout vec3 n){
+ Mat m=Mat(vec3(.05),vec3(0),0.,.6,0.,0.);
+ vec2 q=mod(p.xz+24.,48.)-24.,a=fold(q);
+ if(k==50){
+  float w=vn(p.xz*.35)*.6+vn(p.xz*1.3)*.4,g=vn(p.xz*23.),far_=smoothstep(60.,10.,gT);
+  m.alb=vec3(.045,.045,.05)*(.6+.5*g*far_+.5*vn(vec2(a.x*2.,.5)));
+  m.rough=mix(.4,.04,smoothstep(.38,.62,w));                                           // damp, with puddles
+  float line=0.,z=a.y,cross_=max(a.x,a.y);
+  if(z>7.8){
+   line=step(abs(abs(a.x)-.11),.035);                                                    // double centre line
+   m.alb=mix(m.alb,vec3(.55,.33,.03),line);
+   line=max(step(abs(abs(a.x-2.6)-.875),.045)*step(fract(z/3.),.5),step(abs(a.x-5.),.04));
+  }else if(z>5.6)line=step(.5,fract(a.x*1.4))*step(5.8,z)*step(z,7.2);                   // zebra
+  if(z>7.5&&z<7.8)line=1.;
+  if(kerbDist(q)<.35)line=0.;
+  m.alb=mix(m.alb,vec3(.5),line*(.55+.45*g));m.rough=mix(m.rough,.35,line*.7);
+  n=normalize(n+vec3(vn(p.xz*31.)-.5,0,vn(p.xz*31.+9.)-.5)*.05*far_);
+ }else if(k==51){
+  vec2 g=abs(fract(p.xz*1.2)-.5);
+  m.alb=vec3(.16,.15,.14)*(.7+.5*vn(p.xz*9.))*(1.-.5*step(.47,max(g.x,g.y)));
+  if(a.x>5.75&&a.x<6.9&&a.y>8.5||p.y>.5)m.alb=vec3(.035,.075,.02)*(.4+1.2*vn(p.xz*21.));         // verge
+ }else if(k==54)m.emi=n.y<0.?SODIUM*14.:vec3(0);
+ else if(k==60)m.alb=p.y>.78?vec3(.3,.18,.12):p.y>.42?.4*fract(vec3(3,7,11)*h21(floor(p.xz/9.))):vec3(.02);
+ else if(k==55)m.alb=vec3(.16,.11,.07)*(.6+.4*sin(p.y*40.));
+ else if(k==56){m.alb=vec3(.05,.13,.03);m.rough=.4;m.sss=.6;m.emi=m.alb*SODIUM*.3;}
+ else if(k==59){
+  vec2 b=p.xz-floor(p.xz/48.)*48.-24.;vec3 l=blade(b);float h=h21(floor(p.xz/48.)*2.+step(0.,b));
+  vec2 g=vec2((l.x-8.35)*(abs(b.x)>abs(b.y)?sign(b.x)*n.z:-sign(b.y)*n.x),6.5-p.y);
+  vec3 e=.5+.5*cos(h*50.+vec3(0,2,4));
+  m.emi=e*.06+(e+.15)*(4.+3.*J.z)*smoothstep(.03,-.03,glyph(NAMES[int(h*77.)%6*5+clamp(int(g.y/.76),0,4)],vec2(g.x*170.,(fract(g.y/.76)-.5)*150.)));
+  if(max(abs(g.x)-.38,abs(g.y-1.9)-1.86)>0.)m.emi=e.zxy*4.;
+ }
+ else if(k==58){
+  vec2 e=q.x*q.y>0.?vec2(-q.y,q.x):q;if(e.x>0.)e=-e;
+  vec2 g=vec2(e.x+5.95,p.y);
+  m.alb=vec3(.01);
+  if(g.x<1.9){
+   g=vec2((e.y<5.9?1.:-1.)*(1.1-g.x),g.y-3.62);
+   m.alb=vec3(.01,.03,.35);m.emi=vec3(.01,.04,.4);
+   if(abs(abs(g.y)-.115)<.006||abs(abs(g.x)-.6)<.006)m.emi=vec3(.5);
+   int i=int(floor(g.x/.13+4.)),c=int(mod(dot(floor((p.xz+24.)/48.),vec2(1,2))+(q.x*q.y>0.?0.:1.),4.));
+   if(i>=0&&i<8&&i!=5)m.emi+=smoothstep(.02,-.02,glyph(i>5?i==6?9:8:NAMES[c*5+i],vec2((fract(g.x/.13)-.5)*117.,-g.y*620.)));
+  }else{
+   bool stop=fract(T*.07+(q.x*q.y>0.?.5:0.))<.6;
+   float y=(g.y-3.4)/.17;
+   if(e.y<5.95&&length(vec2(abs(g.x-3.2)-1.,g.y-3.4-(stop?.17:-.17)))<.075)m.emi=stop?vec3(14,.5,.2):vec3(.4,12,4);
+  }
+ }else if(k==57){
+  q=vec2(abs(carQ.x),carQ.z);float y=carQ.y,h=floor(abs(carK));
+  bool racing=h<2.5;
+  m.alb=h==0.?vec3(.13,.12,.17):h==1.?vec3(.04,.2,.6):h==2.?vec3(.7,.26,.02):h==3.?vec3(.75,.42,.01):.04+.4*vec3(h21(vec2(h,1)));
+  m.metal=racing?.7:.3;m.rough=.13;
+  vec2 wh=vec2(abs(q.y)-.67,y-.17);float r=length(wh);
+  if(y>.47&&y<(racing?.585:.645)&&(abs(n.x)<.6||abs(q.y+.12+.05)<.42&&abs(q.y+.1)>.025)){m.alb=vec3(.01);m.metal=0.;m.rough=.03;}
+  if(y<.14&&r>.2){m.alb=vec3(.01);m.rough=.5;m.metal=0.;}
+  if(r<.172&&q.x>.29){                                                                    // tyre, spinning rim
+   m.alb=vec3(.012);m.metal=0.;m.rough=.7;
+   if(r<.125){float an=atan(wh.y,wh.x)-race(U_).x/.17;m.alb=vec3(.6)*smoothstep(-.3,.3,cos(an*5.))+.02;m.metal=1.;m.rough=.25;}
+  }
+  float br=racing&&race(U_-.05).y-race(U_+.05).y>.1?3.:1.;
+  if(q.y<-1.02&&y>.28&&y<.4){
+   if(racing?min(length(vec2(q.x-.31,y-.34)),length(vec2(q.x-.2,y-.34)))<.045:q.x>.2)m.emi=vec3(7,.12,.06)*br;
+   else if(racing)m.alb=vec3(.01);
+  }
+  if(h==0.&&q.y<-.99&&n.z*n.z+n.x*n.x>.5&&q.x<.19&&y<.286&&y>.19){          // the hero's winged plate
+   float t=textureLod(X,vec2((9.+(carQ.x/.38+.5)*814.)/832.,(474.-(.286-y)/.096*205.5)/576.),0.).a;
+   vec3 c=mix(vec3(0),vec3(.3,0,.13),sat(t/.35));c=mix(c,vec3(1,0,.36),sat((t-.35)/.25));c=mix(c,vec3(.85),sat((t-.6)/.4));
+   m.alb=c*.4;m.emi=c*.6;m.metal=0.;m.rough=.4;
+  }else if(q.y<-.99&&n.z*n.z+n.x*n.x>.5&&q.x<.13&&y<.27&&y>.19){m.alb=vec3(.6);m.metal=0.;m.rough=.5;
+   int i=int(floor(carQ.x/.045+2.5));
+   if(racing&&i>=0&&i<5)m.alb*=1.-smoothstep(.02,-.02,glyph(i,vec2((fract(carQ.x/.045+.5)-.5)*117.,(.23-y)*1900.)));}
+  if(q.y>.98&&y>.26&&y<.36&&q.x>.18)m.emi=vec3(10,9.4,8.2);
+  if(h==3.&&y>.7)m.emi=vec3(3,2.2,.8);
+ }
+ return m;
 }
 
 // ---- scene 4: cathedral ----------------------------------------------------------
@@ -936,6 +1163,7 @@ vec2 map(vec3 p){
  if(S==0)return bulb(p);
  if(S==1)return grove(p);
  if(S==2)return city(p);
+ if(S==3)return race3(p);
  if(S==4)return cathedral(p);
  if(S==6)return reef(p);
  if(S==7)return station(p);
@@ -954,7 +1182,7 @@ vec2 march(vec3 ro,vec3 rd,float tmax,int n){
   vec2 h=map(ro+rd*t);
   float r=min(h.x,lim);
   if(w>1.&&abs(r)+prev<len){t-=len-len/w;len=0.;w=1.;continue;}
-  if(abs(h.x)<.0006*t*(S==0?.6:1.)*gPix)return vec2(t,h.y);
+  if(abs(h.x)<.0006*t*(S==0?.6:S==3?1.6:1.)*gPix)return vec2(t,h.y);
   w=W;len=r*w;prev=abs(r);t+=len;
   if(t>tmax&&w>1.){t-=len-r;len=r;w=1.;}
   if(t>tmax)return vec2(tmax,0);
@@ -968,17 +1196,17 @@ vec3 normal(vec3 p,float t){
 }
 float shadow(vec3 p,vec3 L,float tmax){ // SDF soft shadow with penumbra estimate
  float r=1.,t=.02+.03*gJit;
- for(int i=0;i<(S==6?24:40)&&t<tmax;i++){
+ for(int i=0;i<(S==3?16:S==6?24:40)&&t<tmax;i++){
   float h=map(p+L*t).x;
   r=min(r,10.*h/t);
   if(r<.005)break;
-  t+=clamp(min(h,lim),S==6?.045:.02,.6);
+  t+=clamp(min(h,lim),S==3?.07:S==6?.045:.02,S==3?1.2:.6);
  }
  r=sat(r);return r*r*(3.-2.*r);
 }
 float ao(vec3 p,vec3 n){
  float o=0.,s=1.,k=S==0?.35:1.;
- for(int i=1;i<=5;i++){float h=.07*float(i)*k;o+=(h-map(p+n*h).x)/k*s;s*=.7;}
+ for(int i=1;i<=(S==3?3:5);i++){float h=.07*float(i)*k;o+=(h-map(p+n*h).x)/k*s;s*=.7;}
  return sat(1.-1.7*o);
 }
 
@@ -1023,30 +1251,47 @@ Mat material(float id,vec3 p,inout vec3 n){
   m.alb=vec3(.025);m.rough=mix(.03,.5,smoothstep(.42,.6,w));m.metal=.3;
   vec2 g=abs(p.xz-8.*floor(p.xz/8.+.5));
   m.emi=vec3(1,.45,.1)*smoothstep(.04,.02,abs(g.x-.04))*step(.5,fract(p.z*.6))*.5;
- }else if(k==7){
-  vec2 c=floor(p.xz/8.),q=p.xz-c*8.-4.;
-  float h=h21(c);
+ }else if(k==7||S==3&&k==52){
+  const float B=S==3?24.:8.;
+  vec2 c=floor(p.xz/B),q=p.xz-c*B-B*.5;
+  float h=h21(S==3?c*2.+step(0.,q):c);
   float u=abs(n.x)>abs(n.z)?q.y:q.x;
-  vec2 g=vec2(u*2.6,p.y*2.5),f=fract(g);
+  vec2 W=vec2(2.6,2.5);
+  if(S==3)W=vec2(1.2+fract(h*7.),.72);
+  vec2 g=vec2(u*W.x,p.y*W.y),f=fract(g);
   float r=h31(vec3(floor(g),h*91.));
+  if(S==3)r=g.y<1.?.6+.4*r:r*(.8+.25*fract(h*5.));                                          // shops below, few lights above
   float win=step(.1,f.x)*step(f.x,.9)*step(.2,f.y)*step(f.y,.85)*step(abs(n.y),.5);
   m.alb=mix(vec3(.09,.1,.12),vec3(.02,.03,.05),win);m.metal=mix(.1,.85,win);m.rough=mix(.5,.08,win);
   if(win>0.){ // intersect the view ray with a virtual room behind the pane
    bool sx=abs(n.x)>abs(n.z);
    vec3 rdl=vec3(sx?gRd.z:gRd.x,gRd.y,max(-dot(gRd,n),.05));
-   vec3 size=vec3(1./2.6,1./2.5,.45),o=vec3(f*size.xy,0);
+   vec3 size=vec3(1./W,S==3?1.8:.45),o=vec3(f*size.xy,0);
    vec3 tt=(step(0.,rdl)*size-o)/(rdl+1e-5);
    float th=min(tt.x,min(tt.y,tt.z));
    vec3 q=(o+rdl*th)/size;
    float shade_=th==tt.z?.55+.45*step(.35,q.y)*(1.-.7*step(.55,h31(vec3(floor(g),7)))*step(abs(q.x-.5),.22)*step(q.y,.62))
      :th==tt.y?(rdl.y>0.?1.1+2.5*step(length(q.xz-.5),.18):.22):.4;
    shade_*=1.-.4*q.z;
-   vec3 lamp=r>.9?vec3(.4,.8,1.6):vec3(1.5,.85,.35);
+   vec3 lamp=(S==3?fract(r*13.)>.86:r>.9)?vec3(.4,.8,S==3?.9:1.6):vec3(1.5,.85,.35);
    m.emi=step(.68,r)*lamp*(.6+fract(r*37.))*shade_*1.3+(1.-step(.68,r))*vec3(.012,.016,.028)*shade_;
    if(fract(r*11.)>.8)m.emi*=.45+.55*step(.45,fract(q.y*14.)); // blinds
-  }else n=normalize(n+vec3(0,(smoothstep(.12,0.,fract(p.y*2.5))-smoothstep(.88,1.,fract(p.y*2.5)))*.5,0));
+  }else n=normalize(n+vec3(0,(smoothstep(.12,0.,f.y)-smoothstep(.88,1.,f.y))*.5,0));
+  if(S==3){
+   vec2 e=vec2(p.x*n.z-p.z*n.x,p.y);                                                         // as read from the street
+   m.emi*=g.y<1.?.8:.3+.5*fract(r*37.);
+   if(win==0.){m.alb=mix(vec3(.2,.1,.07),vec3(.22,.2,.18),step(.4,fract(h*3.)))*(.6+.5*vn(e*3.)+.3*vn(e*17.));m.metal=0.;m.rough=.8;}
+   float k=floor(e.x*.22),b=h21(vec2(k,h));
+   if(abs(p.y-1.42)<.15&&b>.35&&n.y<.5)m.emi=(.5+.5*cos(b*60.+vec3(0,2,4)))*(.4+2.4*step(.45,vn(vec2(e.x*9.,p.y*4.)))*step(.12,fract(e.x*.22)));
+   if(fract(h*23.)<.25&&n.y<.5&&p.y>5.){                                                     // the title on a tower
+    e=vec2(mod(e.x+24.,16.)-8.,p.y-9.)/.42+vec2(-.2,2.6);
+    vec2 t=textureLod(X,(e-vec2(-5.2,-.4))/vec2(10.4,7.2),0.).rg;float d=max(abs(e.x+.2)-5.9,abs(e.y-2.7)-3.9);
+    if(d<0.){m.alb=vec3(.01);m.emi=vec3(1.,.04,.4)*(3.*smoothstep(.05,-.05,min(t.r,t.g))+.12)+vec3(.3,1.4,2.)*2.*step(-.2,d);}
+   }
+  }
   if(h>.7)m.emi+=(.5+.5*cos(h*40.+vec3(0,2,4)))*smoothstep(.09,.03,abs(abs(u)-1.9))*(1.5+3.*J.z)*step(abs(n.y),.5);
  }else if(k==40||k==41){map(p);return carPaint(id);}
+ else if(S==3&&k>=50){if(k==57)map(p);return raceMat(k,p,n);}
  else if(k==10){
   vec2 g=floor(p.xz*.75);
   float v=vn(p.xz*1.5+vn(p.xz*3.)*3.);
@@ -1090,10 +1335,7 @@ Mat material(float id,vec3 p,inout vec3 n){
    m.alb=vec3(.035,.03,.045);m.metal=.6;m.rough=.35;m.emi=vec3(0);
    if(c>=0){
     // seen from behind, screen right is increasing angle and up is outwards; glyphs are a bit condensed
-    vec2 art=vec2(318.5+float(c%7)*117.,99.+float(c/7)*192.)
-            +vec2((fract(a*8.5944)-.5)*.384/.0032,-(r-3.3)/.0041);
-    vec2 w=vec2((art.x-666.)/80.,(530.-art.y)/80.+.15),uv=(w-vec2(-5.2,-.4))/vec2(10.4,7.2);
-    float ink=smoothstep(.008,-.008,textureLod(X,uv,0.).b);
+    float ink=smoothstep(.008,-.008,glyph(c,vec2((fract(a*8.5944)-.5)*.384/.0032,-(r-3.3)/.0041)));
     m.alb=mix(m.alb,vec3(1,.08,.45),ink);m.emi=vec3(2.4,.04,1.)*ink;
    }
   }
@@ -1178,10 +1420,30 @@ vec3 shaftVis(vec3 p){ // analytic occluders: cheap volumetric shadows
  vec3 q=p+L*(7.-p.y)/L.y;
  return vec3(smoothstep(.5,.66,vn(q.xz*.6+T*.03)*.75+vn(q.xz*2.1)*.25));
 }
+// the street at night: the four lamps around (the strongest casts a shadow), car lights and a little sky
+vec3 shade3(vec3 p,vec3 rd,vec3 n,Mat m,out vec3 kS){
+ float occ=mirror?1.:ao(p,n),NoV=sat(dot(n,-rd)),a=max(m.rough*m.rough,.002),on,best=0.,sum=0.;
+ vec3 F0=mix(vec3(.04),m.alb,m.metal),c=m.emi,first=vec3(0),bl=vec3(0);
+ for(int i=0;i<4;i++){
+  vec3 l=lampAt(p,i,on);float d2=dot(l,l);l/=sqrt(d2);
+  float I=on*38.*pow(sat(l.y),1.5)/(1.+d2);
+  vec3 e=(brdf(m,F0,n,-rd,l,max(a,.02))+m.sss*m.alb*.1)*I;
+  c+=e*SODIUM;sum+=I;
+  if(I>best){best=I;bl=l*sqrt(d2);first=e*SODIUM;}
+ }
+ if(best>.05&&!mirror)c-=first*(1.-shadow(p+n*.01,normalize(bl),length(bl)-.5))*sat(best*4./sum-1.);
+ c+=(m.alb*(1.-m.metal)+.02)*(allGlow(p)*(.35+.65*sat(n.y))+env(n,1.)*1.5+vec3(.05,.034,.022))*occ;
+ vec4 r4=m.rough*vec4(-1,-.0275,-.572,.022)+vec4(1,.0425,1.04,-.04);
+ float a004=min(r4.x*r4.x,exp2(-9.28*NoV))*r4.x+r4.y;
+ vec2 ab=vec2(-1.04,1.04)*a004+r4.zw;
+ kS=(F0*ab.x+ab.y)*mix(occ,1.,sat(1.-m.rough*3.));
+ return c;
+}
 // direct + ambient diffuse. Specular environment is returned as weight kS so
 // the caller can either look it up in env() or trace a real reflection.
 vec3 shade(vec3 p,vec3 rd,vec3 n,Mat m,out vec3 kS){
  vec3 v=-rd,L=normalize(SUN[S]);
+ if(S==3)return shade3(p,rd,n,m,kS);
  float NoV=sat(dot(n,v)),a=max(m.rough*m.rough,.002);
  vec3 F0=mix(vec3(.04),m.alb,m.metal);
  if(m.film>0.) // thin-film interference
@@ -1232,6 +1494,14 @@ vec3 atmosphere(vec3 c,vec3 ro,vec3 rd,float t,float jit){
    acc+=T_*in_*(1.-tr);T_*=tr;
   }
   return c*T_+acc;
+ }
+ if(S==3){ // haze lit by the lamps
+  float tm=min(t,90.),dt=tm/16.,on;vec3 acc=vec3(0);
+  for(int i=0;i<16&&!mirror;i++){
+   vec3 p=ro+rd*(float(i)+jit)*dt;
+   for(int j=0;j<4;j++){vec3 l=lampAt(p,j,on);float d2=dot(l,l);acc+=on*SODIUM*smoothstep(.1,.9,l.y/sqrt(d2))/(4.+d2)*dt*.055;}
+  }
+  return mix(fogColor(rd),c,exp(-t*.006))+acc;
  }
  if(S==9)return c*exp(-max(length((ro+rd*min(t,40.)).xz)-8.,0.)*.2); // the pool fades into the dark
  if(S==2){
@@ -1294,35 +1564,10 @@ vec3 sparks(vec3 ro,vec3 rd,float tmax){
    vec2 o=.5+.3*sin(T*(.5+h)+h*vec2(40,71));
    float d=length(fract(x)-o)/1.4;
    if(S==8){if(d<.05)c+=shaftVis(ro+rd*t)*.00004/(d*d+.00002*t)*exp(-t*.06);continue;}
-   c+=(.5+.5*cos(h*30.+vec3(0,2,4)*(S==3?1.:.3)))*(S==1?vec3(.6,1.4,.7):S==6?vec3(.25,.45,.5):vec3(1.5))*.00012/(d*d+.00004*t)*exp(-t*.12);
+   c+=(.5+.5*cos(h*30.+vec3(0,2,4)*.3))*(S==1?vec3(.6,1.4,.7):S==6?vec3(.25,.45,.5):vec3(1.5))*.00012/(d*d+.00004*t)*exp(-t*.12);
   }
  }
  return c;
-}
-
-// ---- scene 3: domain-warped emissive volume with particles -------------------------
-vec4 dream(vec3 ro,vec3 rd,float jit){
- vec3 acc=vec3(0),camZ=ro;
- float thr=1.,t=.1+jit*.08,first=0.;
- for(int i=0;i<90&&thr>.02;i++){
-  vec3 p=ro+rd*t,w=p;
-  w.xy*=rot(p.z*.13+T*.07);
-  w+=.55*sin(w.yzx*1.3+T*.4);
-  w+=.25*sin(w.zxy*2.9-T*.3);
-  float g=abs(dot(sin(w*1.7),cos(w.zxy*1.7)))/1.7;
-  float hole=smoothstep(.45,1.3,length(p.xy-camZ.xy)); // keep the flight corridor clear
-  float dens=smoothstep(.07,.0,g)*hole;
-  if(dens>0.){
-   vec3 c=.5+.5*cos(6.283*(vec3(0,.33,.67)+p.z*.09+length(w.xy)*.28+w.x*.07));
-   float edge=smoothstep(.05,.0,abs(g-.06));
-   acc+=thr*(c*c*(.55+J.z*1.1)+edge*vec3(.5,.7,1.2)*.35)*dens*.17*exp(-t*.17);
-   thr*=1.-dens*.22;
-   if(first==0.&&thr<.6)first=t;
-  }
-  t+=clamp(g*.45,.04,.2)*(1.+t*.04);
- }
- acc+=sparks(ro,rd,20.)*thr;
- return vec4(acc,first==0.?20.:first);
 }
 
 void main(){
@@ -1330,19 +1575,22 @@ void main(){
  vec2 uv=(gl_FragCoord.xy+J.xy)/res;
  if(sceneAt(gl_FragCoord.xy/res,T)!=S)discard; // dissolve: the other program draws it
  if(S==9)setLetters();
+ if(S==3){U_=T-150.;for(int i=0;i<3;i++){vec3 a=racer(T,i);RP[i]=vec4(a.xy,cos(a.z),sin(a.z));}}
  vec3 ro,ta;camera(S,T,ro,ta);
  vec3 rd=rayDir(uv,basis(ro,ta),lens(S,T));
  float jit=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584)))+Q.z*.618);
  gJit=jit;
  gPix=1.6/lens(S,T);gCam=ro;
  if(S==6)fishSetup();
- if(S==3){O=dream(ro,rd,jit);return;}
 
- vec3 col=vec3(0),thr=vec3(1),o=ro,d=rd;
+ vec3 col=vec3(0),thr=vec3(1),o=ro,d=rd;float moves=0.;
  float fade=1.;
- float primary=0.,far=S==0?8.:S==2?160.:S==6||S==7||S==9?40.:60.;
+ float primary=0.,far=S==0?8.:S==2||S==3?160.:S==6||S==7||S==9?40.:60.;
  for(int bounce=0;bounce<2;bounce++){
-  vec2 h=march(o,d,far,bounce==0?(S==0?160:S==6?130:200):80);
+  mirror=bounce>0;
+  float road=S==3&&d.y<0.?-o.y/d.y:1e9;paved=false;
+  vec2 h=march(o,d,min(far,road),bounce==0?(S==0?160:S==6?130:200):S==3?32:80);
+  paved=true;if(road<far&&h.y<.5)h=vec2(road,50);
   float t=h.x;
   if(bounce==0){if(S==9){float u=T-SEC*9.;fade=h.y==35.?smoothstep(30.,27.6,u):smoothstep(27.6,24.6,u);}primary=t;if(Q.y==2.){O=vec4(vec3(float(steps)/200.),t);return;}}
   vec3 c,kS=vec3(0),n=vec3(0),p=o+d*t;float rough=1.;
@@ -1363,18 +1611,19 @@ void main(){
    }
    if(S==0)c+=vec3(.5,.2,.9)*pow(float(steps)/80.,2.)*(.25+J.z*.5); // fractal halo
   }else{
-   n=normal(p,t);
+   n=S==3&&h.y==50.?vec3(0,1,0):normal(p,t);
    gT=t;gRd=d;
    Mat m=material(h.y,p,n);
+   if(S==3&&bounce==0)moves=h.y!=57.||fract(carK)>.2?0.:carK<0.?3.:carK<2.5?1.:2.;
    if(Q.y==1.&&bounce==0){O=vec4(n*.5+.5,t);return;}
    if(Q.y==3.&&bounce==0){O=vec4(vec3(ao(p,n)),t);return;}
    c=shade(p,d,n,m,kS);rough=m.rough;
   }
-  bool trace=bounce==0&&rough<.25&&S!=0&&max(kS.r,max(kS.g,kS.b))>.012;
+  bool trace=bounce==0&&rough<(S==3?.2:.25)&&S!=0&&max(kS.r,max(kS.g,kS.b))>.012;
   if(h.y>.5&&!trace)c+=kS*env(reflect(d,n),rough);
   // fog applies per segment, so reflections are fogged too
   if(bounce==0)col+=atmosphere(c,o,d,t,jit);
-  else col+=thr*(S==2||S==5||S==6||S==9?atmosphere(c,o,d,t,jit):c);
+  else col+=thr*(S==2||S==3||S==5||S==6||S==9?atmosphere(c,o,d,t,jit):c);
   if(!trace)break;
   thr=kS*(1.-smoothstep(.1,.25,rough));
   col+=kS*env(reflect(d,n),rough)*smoothstep(.1,.25,rough);
@@ -1382,7 +1631,23 @@ void main(){
  }
  if(S==6){vec4 jl=jellies(ro,rd,primary,jit);col=col*jl.a+jl.rgb;}
  if(S==1||S==6||S==8)col+=sparks(ro,rd,primary);
+ if(S==3){ // tyre smoke through the corners, nitro at the exhausts
+  float u=T-150.;
+  if(abs(drift(u))+abs(drift(u-.9))>0.)for(int i=11;i>=0;i--){
+   float age=float(i)*.08,r=.2+age*.8;vec3 a=racer(T-age,0),b=vec3(a.x+sin(a.z),.2+age*.5,a.y-cos(a.z))-ro;
+   float l=dot(b,rd),d2=dot(b,b)-l*l,k=abs(drift(u-age))*exp(-d2/r/r*2.-age*2.5)*vn((rd*l+ro).xz*3.+(rd*l).y*4.);
+   if(l<primary+.4)col=mix(col,vec3(.42,.33,.3),sat(k*1.2)*sat(l*.6-.7));
+  }
+  vec4 a=RP[0];vec2 e=vec2(-a.w,a.z);
+  if(u>20.6)for(int i=0;i<16;i++){
+   float x=float(i/2)/8.,n=bump(u,20.62,31.,.3)*(.8+.4*fract(sin(T*91.+x)*47.));
+   vec3 b=vec3(a.x,.14,a.y)+vec3(e.x,0,e.y)*(-1.12-x*.75*n)+vec3(e.y,0,-e.x)*(float(i&1)*.36-.18)-ro;
+   float l=dot(b,rd),d2=dot(b,b)-l*l;
+   if(l<primary)col+=n*mix(vec3(1.2,2.2,6.),vec3(1.6,.15,1.2),x)*exp(-d2*500./(1.+x*2.))*(1.2-x);
+  }
+ }
  if(S==2)col=holo(ro,rd,primary,col);
  if(S==8)col=mix(col,vec3(.32,.3,.34),smoke(ro,rd,primary)*.55);
+ if(moves>0.)primary=256.-256.*moves-primary;    // for last(): what the hit object moves with
  O=vec4(clamp(col*fade,0.,1e3),primary); // keep glints inside half-float range
 }

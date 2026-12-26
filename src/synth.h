@@ -36,7 +36,7 @@ static int kickOn(int i){
     if(b==15&&t>=8) return 0;                  // breath before the drop
     if(s==0) return b>=8&&t%8==0;
     if(s==1) return t==0||t==8||(t==11&&(b&1));
-    if(s==3) return b>=12&&t%4==0;
+    if(s==3) return t%4==0&&b!=10&&!(t>=8&&(b==4||b==9)); // breath in the two corners, back in with the nitro
     if(s==4) return t==0||t==10;
     if(s==6) return t==0&&!(b&1);
     if(s==7) return b>=4&&t%4==0;
@@ -51,7 +51,7 @@ static int snareOn(int i){
     if(s==9) return b==11?t>=8||!(t&1):b>=4&&b<14&&(t==4||t==12); // roll into the peak
     if(s==1) return b>=8&&t==12;
     if(s==2||s==5) return (t==4||t==12)&&!(s==5&&b>=14);
-    if(s==3) return b==14?!(t&1):b==15;        // snare roll into the cathedral
+    if(s==3) return b==10?t>=8||!(t&1):b==15||t==4||t==12; // rolls into the nitro and into the hall
     if(s==4) return t==8;
     return 0;
 }
@@ -100,6 +100,55 @@ static void cars(float u){
     }
 }
 
+// ---- the street race: the shader's race(), drift(), weave(), lead() and traffic, evaluated at the camera ----
+static float sst(float a,float b,float x){ x=(x-a)/(b-a); x=x<0?0:x>1?1:x; return x*x*(3-2*x); }
+static float raceV;                                // speed that belongs to the last race()
+static float race(float u){
+    static const float gas[6][3]={{15.2f,-1,6.2f},{-14.2f,7.4f,9},{15.3f,9.7f,15.8f},{-15.3f,16.9f,18.4f},{22,19,22.6f},{12,20.6f,30}};
+    float s=11*u; raceV=11;
+    for(int i=0;i<6;i++){
+        const float *g=gas[i]; float w=g[2]-g[1],x=(u-g[1])/w; x=x<0?0:x>1?1:x;
+        s+=g[0]*(w*x*x*x*(1-.5f*x)+(u>g[2]?u-g[2]:0)); raceV+=g[0]*x*x*(3-2*x);
+    }
+    return s;
+}
+static float drift(float u){ return sst(8.4f,9.3f,u)*(1-sst(10,10.9f,u))-sst(17.8f,18.7f,u)*(1-sst(19.3f,20.2f,u)); }
+static float weave(float u,int k){
+    static const float a[3][3]={{.3f,.66f,2.29f},{.25f,.61f,5.93f},{.6f,.46f,1.06f}};
+    float d=drift(u),x=1.5f*sn((u*a[k][1]+a[k][2])/6.2831853f)+a[k][0]*sn(u*2.3f*a[k][1]/6.2831853f); x=x<-1?-1:x>1?1:x;
+    return 2.65f+(1-(d<0?-d:d))*1.75f*x*(1.5f-.5f*x*x);
+}
+static float lead(float u,int k){
+    return k==1?.62f-1.1f*sst(3.6f,6.6f,u)+.95f*sst(11,14,u)-1.7f*sst(20.8f,23,u):1.5f-.3f*sst(9,18,u)-2.4f*sst(22.5f,27.5f,u);
+}
+// a car so far ahead of the camera and to its right, which the camera gains on with speed v
+static void pass(float ahead,float side,float v,float f){
+    if(v<5&&v>-5) v=v<0?-5.f:5.f;
+    float w=1-(ahead<0?-ahead:ahead)/((v<0?-v:v)*.25f), g=w*w/(1+side*side*.12f);
+    if(w<=0||g<=carGain) return;
+    carGain=g; carT=-ahead/v; carF=f; carPan=.5f+side*.12f; carPan=carPan<0?0:carPan>1?1:carPan;
+}
+static float horn;                                 // how close the red-light runner is
+static void rush(float u){
+    static const unsigned lanes[3]={0x5d3777aeu,0x68157c35u,0xa145c27u};
+    static const float cross[4][3]={{96.9f,4.95f,-1},{282.38f,14.27f,1},{471.46f,22.55f,-1},{613.66f,25.8f,1}};
+    float s=race(u),v=raceV,lat=weave(u,0), back=-3.7f-.7f*sst(20.6f,22.1f,u), off=weave(u-.22f,0)-lat;
+    float a=-2.5f*(1-sst(-1,4,u))/6.2831853f, c=sn(a+.25f), z=sn(a);   // the opening circle around the car
+    s+=back*c+off*z; lat+=off*c-back*z; carGain=0;
+    for(int dir=-1;dir<=1;dir+=2){
+        int id=flr((s-dir*13*u)/15);
+        for(int i=id-1;i<=id+1;i++){
+            int n=i+4; float h=h21c((float)i,-1);
+            int lane=dir>0?(n<0||n>47?3:(int)(lanes[n>>4]>>(n&15)*2&3)):h>.75f?3:(int)(h*4);
+            if(lane<3) pass((i+.5f)*15+dir*13*u-s,dir*(.9f+1.75f*lane)-lat,v-dir*13,72+9*(float)(i&3));
+        }
+    }
+    for(int k=1;k<3;k++){ float t=u+lead(u,k); pass(race(t)-s,weave(t,k)-lat,u>9&&u<18?-7.f:7.f,150); } // only between the corners a rival overtakes us
+    const float *k=cross[u<8?0:u<18.5f?1:u<24.2f?2:3];
+    pass(k[0]-s,k[2]*(u-k[1])*12-lat,v,80);
+    horn=sst(-.5f,-.42f,u-k[1])*(1-sst(.3f,.5f,u-k[1]));
+}
+
 static void synth(short *out){
     static const int chord[4]={57,53,48,55}, third[4]={3,4,4,4};   // Am F C G
     static const int penta[5]={0,3,5,7,10};
@@ -135,11 +184,11 @@ static void synth(short *out){
         float u=(i%(SECT*SPS))/(float)SR;            // seconds into section
         int left=tail?SR:(8-(step&7))*SPS-off;       // coda notes last 8 steps, the final one rings
         float ca=tail?u:((step&7)*SPS+off)/(float)SR, rel=left<960?left/960.f:1;
-        static const int hk[10]={0,5,11,0,7,13,0,9,0,13};
+        static const int hk[10]={0,5,11,13,7,13,0,9,0,13};
         if(!off){
             if(kickOn(step)||step==NSTEPS) tk=0;
             if(snareOn(step)) tsn=0;
-            if(!coda&&((t*hk[s])%16<hk[s]||(s==3&&b>=8&&!(t&1)))){ th=0; open=(s==2||s==5||s==9)&&t%4==2; }
+            if(!coda&&((t*hk[s])%16<hk[s])){ th=0; open=(s==2||s==3||s==5||s==9)&&t%4==2; }
         }
         float k=tk/(float)SR,sq=tsn/(float)SR,h=th/(float)SR;
         float n=noise(),hp=n-pn; pn=n;
@@ -154,16 +203,16 @@ static void synth(short *out){
         L=drums+hat*.8f; R=drums+hat*1.1f;
         // bass: saw + sub through a resonant state-variable lowpass
         {
-            int on=s==1||s==2||s==4||s==5||s==7||(s==9&&b>=2)||(s==3&&b>=8)||(s==0&&b>=12);
+            int on=s==1||s==2||s==4||s==5||s==7||(s==9&&b>=2)||(s==3&&b!=10)||(s==0&&b>=12);
             int oct=((0x8888>>t)&1&!coda)*12;
             float f=hz(root-24+oct);
             bph=frc(bph+f/SR);
-            float cut=.018f+.11f*EXP(-(coda?ca*3:ts*22))*(s==5?1.5f:1);
+            float cut=.018f+.11f*EXP(-(coda?ca*3:ts*22))*(s==5?1.5f:s==3?1+b*.08f:1);
             float in=saw(bph,f/SR)*.8f+sn(bph)*.5f;
             blp+=cut*bbp; float hi=in-blp-.45f*bbp; bbp+=cut*hi;
-            float gate=((0xdbdb>>t)&1)?EXP(-ts*(s==4?3.f:9.f))*(SPS-off<96?(SPS-off)/96.f:1):0; // 2 ms release
+            float gate=((0xdbdb>>t)&1)||s==3?EXP(-ts*(s==4?3.f:9.f))*(SPS-off<96?(SPS-off)/96.f:1):0; // 2 ms release
             if(coda) gate=EXP(-ca*(tail?.35f:1.4f))*rel*(ca<.004f?ca*250:1);
-            float v=blp*gate*on*duck*(s==3?.2f:.33f);
+            float v=blp*gate*on*duck*(s==3?.25f:.33f);
             L+=v; R+=v;
         }
         if(s==8) for(int v=0;v<4;v++){   // organ voices: phases run on, so note changes are slurred
@@ -217,7 +266,7 @@ static void synth(short *out){
         // lead melody (climax sections)
         {
             int fs=step-(9*SECT+192), m=s==9&&b>=12?fin[tail?20:coda?16+(fs-32)/8:fs/2]:mel[(step/2)&31];
-            int on=(s==2&&b>=8)||(s==5&&b<14)||(s==7&&b>=8)||(s==9&&b>=4);
+            int on=(s==2&&b>=8)||(s==3&&b>=11)||(s==5&&b<14)||(s==7&&b>=8)||(s==9&&b>=4);
             if(on&&m>=0) for(int v2=0;v2<=fast;v2++,m-=2){   // finale: a second voice two scale steps below
                 float a=coda?ca:((step&1)*SPS+off)/(float)SR;
                 float f=hz(69+penta[m%5]+12*(m/5)-12);
@@ -292,15 +341,34 @@ static void synth(short *out){
                 L+=v*(1-pan); R+=v*pan; rsend+=v*1.2f; send+=v*.4f;
             }
         }
-        if(s==2){ // flying traffic, pitch dropping as each car goes by
+        if(s==2||s==3){ // traffic, pitch dropping as each car goes by
             static float env,pan=.5f,dop=1,fq=93;
-            if(!(i&31)) cars(u);
+            if(!(i&31)){ if(s==2) cars(u); else rush(u); }
             env+=.003f*(carGain-env);
             if(carGain>0){ float x=carT*3; pan+=.002f*(carPan-pan); dop=1-.16f*x/(1+(x<0?-x:x)); fq=carF; }
             fxph=frc(fxph+fq*dop/SR);
             fxl+=.09f*dop*fxb; fxb+=.09f*dop*(n-fxl-.4f*fxb);
             float v=(saw(fxph,.005f)*.5f+fxb*.7f)*env*.7f;
             L+=v*(1-pan); R+=v*pan; rsend+=v*.4f;
+        }
+        if(s==3){ // our own car: engine note from the rev counter, gear shifts, tyres, nitro
+            static float rev=7,ph,cut,lp,sq; static int gear=3; static float v,pull;
+            if(!(i&31)){ race(u-.03f); v=raceV; race(u); pull=raceV-v; v=raceV; }
+            float top=9.025f; int g=1; while(v>top){ top*=1.4003f; g++; }          // engine() in common.glsl
+            if(g>gear) cut=1;                                                      // clutch: a short gap and a blow-off
+            gear=g; cut*=.99985f;
+            rev+=.0009f*(9.3f*v/top-rev);
+            float d=drift(u); d=d<0?-d:d;
+            float dt=rev*(1000/60.f*1.5f)/SR*(1+d*.06f*sn(tg*9)); ph+=dt; if(ph>=2) ph-=2;
+            float load=(pull>0?1.f:.45f)*(1-.8f*cut*cut);
+            float x=saw(ph,dt)+.7f*saw(ph*.5f,dt*.5f)+.35f*saw(ph*1.5f+.2f*sn(tg*13),dt*1.5f)+n*.25f;
+            lp+=(.05f+.1f*load)*(x-lp);
+            sq=frc(sq+(1030+90*sn(tg*3.1f)+160*n)/SR);
+            float nitro=u>20.6f?EXP(-.35f*(u-20.6f)):0;
+            float w=lp*load*.17f+hp*cut*(1-cut)*.22f+hp*nitro*.09f+(sn(sq)+.5f*sn(sq*2))*d*.035f;
+            w+=(saw(tg*392,392.f/SR)+saw(tg*494,494.f/SR))*horn*.035f;
+            w*=u<1?u:u>28?(30-u)/2:1;
+            L+=w; R+=w; rsend+=w*.35f;
         }
         // ping-pong delay (dotted 8th)
         {
@@ -327,6 +395,7 @@ static void synth(short *out){
             if(c) R+=y*.32f; else L+=y*.32f;
         }
         if(s==9){ float g=b<8?.72f:b<12?.72f+.28f*(u-15)/7.5f:1; L*=g; R*=g; }
+        if(s==3){ L*=.76f; R*=.76f; }   // the race sat above its neighbours
         // master: fade + soft clip
         float fade=tg<2?tg/2:1; if(tg>NSAMP/(float)SR-3.5f) fade=(NSAMP/(float)SR-tg)/3.5f;
         L*=fade*.95f; R*=fade*.95f;

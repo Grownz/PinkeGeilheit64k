@@ -1,5 +1,5 @@
 // Portable renderer: scene -> TAA/upsample -> post. The host provides the GL context.
-#include "shaders.h"
+#include "unpack.h"
 
 #define GLF(X) \
  X(unsigned,CreateShader,(unsigned)) \
@@ -29,16 +29,17 @@
 #define DECL(r,n,a) static r (APIENTRY *gl##n##_) a;
 GLF(DECL)
 
-enum{TAA=10,POST,TEXT};              // programs 0..9: one per scene id
-static unsigned prog[13],tex[4],fbo[4],query;
+enum{TAA=10,POST=12,TEXT=14,PROGS};  // programs 0..9: one per scene id; TAA and post: +1 while the race is on
+static unsigned prog[PROGS],tex[4],fbo[4],query;
 static int W,H,frameNo,dbgView,queryBusy;
 static float scale,maxScale,prevT;
 static float fly[8];                  // free camera: x,y,z,on, yaw,pitch
 static unsigned target;               // framebuffer the final pass draws into (0 = the window)
 
-static unsigned shader[13];
-static void build(int i,const char *define,const char *body){ // returns at once when the driver compiles in parallel
-    const char *src[3]={sh_common,define,body};
+static unsigned shader[PROGS];
+static void build(int i,int scene,const char *body){ // returns at once when the driver compiles in parallel
+    char head[]="#version 450\n#define SC 0\n"; head[24]=(char)('0'+scene);
+    const char *src[3]={head,sh_common,body};
     shader[i]=glCreateShader_(0x8B30 /*FRAGMENT*/); prog[i]=glCreateProgram_();
     glShaderSource_(shader[i],3,src,0); glCompileShader_(shader[i]);
     glProgramParameteri_(prog[i],0x8258 /*SEPARABLE*/,1);
@@ -62,7 +63,7 @@ static void resize(int w,int h){
         glFramebufferTexture2D_(0x8D40,0x8CE0,GL_TEXTURE_2D,t[i],0);
         if(!i) break;
         glClear(GL_COLOR_BUFFER_BIT);
-        if(W){ // carry the history over, so a live resize neither flickers nor loses the feedback trails
+        if(W){ // carry the history over, so a live resize does not flicker
             glBindFramebuffer_(0x8CA8 /*READ*/,fbo[i]); glBindFramebuffer_(0x8CA9 /*DRAW*/,fbo[0]);
             glBlitFramebuffer_(0,0,W,H,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
         }
@@ -86,17 +87,15 @@ static void initGL(int w,int h){ // the host provides fatal(), getProc() and pro
     void (APIENTRY *threads)(unsigned);
     if(!(*(void**)&threads=getProc("glMaxShaderCompilerThreadsARB"))) *(void**)&threads=getProc("glMaxShaderCompilerThreadsKHR");
     if(threads) threads(~0u);
-    for(int i=0;i<10;i++){
-        char def[]="#define SC 0\n"; def[11]='0'+i;
-        build(i,def,sh_scene);
-    }
-    build(TAA,"",sh_taa); build(POST,"",sh_post); build(TEXT,"",sh_text);
-    for(int n=0;n<13;){                       // the bar keeps moving while they compile
+    for(int i=0;i<10;i++) build(i,i,sh_scene);
+    for(int i=0;i<2;i++){ build(TAA+i,3*i,sh_taa); build(POST+i,3*i,sh_post); }
+    build(TEXT,0,sh_text);
+    for(int n=0;n<PROGS;){                       // the bar keeps moving while they compile
         n=0;
-        for(int i=0;i<13;i++){ int c=1; if(threads) glGetProgramiv_(prog[i],0x91B1 /*COMPLETION_STATUS*/,&c); n+=c!=0; }
-        progress(.85f*n/13);
+        for(int i=0;i<PROGS;i++){ int c=1; if(threads) glGetProgramiv_(prog[i],0x91B1 /*COMPLETION_STATUS*/,&c); n+=c!=0; }
+        progress(.85f*n/PROGS);
     }
-    for(int i=0;i<13;i++){
+    for(int i=0;i<PROGS;i++){
         int ok; glGetProgramiv_(prog[i],0x8B82 /*LINK_STATUS*/,&ok);
         if(!ok){
             static char log[4096]; int len=0;
@@ -115,7 +114,7 @@ static void initGL(int w,int h){ // the host provides fatal(), getProc() and pro
     // one tiny draw per program: drivers finish compiling at first use, which would stutter mid-demo
     for(int i=0;i<TEXT;i++){
         glUseProgram_(prog[i]);
-        glBindFramebuffer_(0x8D40,i==POST?0:fbo[1]); glViewport(0,0,8,8);
+        glBindFramebuffer_(0x8D40,i>=POST?0:fbo[1]); glViewport(0,0,8,8);
         glRects(-1,-1,1,1); glFinish();
         glBindFramebuffer_(0x8D40,0);
         progress(.85f+.12f*(i+1)/TEXT);
@@ -154,8 +153,9 @@ static void frame(double time){
     int sw=(int)(W*scale), sh=(int)(H*scale);
     int slot=(int)(t/30); slot=slot<0?0:slot>9?9:slot;
     int two=t-30*slot>28.125f && slot<9;          // last bar: dissolve into the next scene
+    int race=STYLE[slot]==3||(two&&STYLE[slot+1]==3);
     for(int pass=0;pass<3;pass++){
-        glUseProgram_(prog[pass==0?STYLE[slot]:pass==1?TAA:POST]);
+        glUseProgram_(prog[pass==0?STYLE[slot]:(pass==1?TAA:POST)+race]);
         uniforms(t,jx,jy,kick,snare);
         glBindFramebuffer_(0x8D40,pass==2?target:pass==1?fbo[cur]:fbo[0]);
         glViewport(0,0,pass?W:sw,pass?H:sh);
