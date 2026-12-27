@@ -3,7 +3,7 @@
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
 `demo.exe` is **65,024 bytes**, built with plain MSVC and no packer.
 
-![The ten scenes, each 10 seconds in, left to right, top to bottom: Genesis, Grove, Reef, Megacity, Orbit, Night race, Hall, Core, Gothic cathedral, Pinke Geilheit](docs/scenes.jpg)
+![The ten scenes, each 10 seconds in (the title 24), left to right, top to bottom: Genesis, Grove, Reef, Megacity, Orbit, Night race, Hall, Core, Gothic cathedral, Pinke Geilheit](docs/scenes.jpg)
 
 ## Run
 
