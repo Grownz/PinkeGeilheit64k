@@ -4,8 +4,6 @@
 layout(location=0) uniform vec4 R; // output w, h, time, previous time
 layout(location=1) uniform vec4 J; // jitter x, y, kick envelope, snare envelope
 layout(location=2) uniform vec4 Q; // render scale, debug view, frame, unused
-layout(location=3) uniform vec4 F; // free camera: offset in the path camera's frame, on
-layout(location=4) uniform vec4 G; // free camera: yaw and pitch added to the path camera
 #define T R.z
 #define SEC 30.0
 #define BAR 1.875
@@ -122,12 +120,6 @@ void camera(int s,float t,out vec3 ro,out vec3 ta){
  else if(s==9){float a=.5*sin(u*.13)*(1.-smoothstep(17.,27.,u)),k=smoothstep(1.,18.,u),r=mix(5.6,8.4,k);
   ro=vec3(sin(a)*r,mix(.9,3.3,k),cos(a)*r);ta=vec3(0,mix(.5,3.1,smoothstep(3.,18.,u)),0);}
  else{float a=u*.17-.1*max(u-16.,0.),r=7.5+1.8*sin(u*.23);ro=vec3(cos(a)*r,2.7+1.5*sin(u*.31),sin(a)*r);ta=vec3(0,mix(1.8,2.1,smoothstep(14.,26.,u)),0);}
- if(F.w>0.){
-  roll=0.;
-  vec3 d=normalize(ta-ro);float b=atan(d.x,d.z),y=b+G.x,p=clamp(asin(d.y)+G.y,-1.5,1.5);
-  ro+=vec3(F.x*cos(b)+F.z*sin(b),F.y,F.z*cos(b)-F.x*sin(b));
-  ta=ro+vec3(sin(y)*cos(p),sin(p),cos(y)*cos(p));
- }
 }
 mat3 basis(vec3 ro,vec3 ta){ // of the camera set last
  vec3 w=normalize(ta-ro),u=normalize(cross(w,vec3(0,1,0)));

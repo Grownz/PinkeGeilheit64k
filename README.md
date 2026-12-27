@@ -1,26 +1,25 @@
 # demo: a 64K intro
 
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
-`demo.exe` is **65,536 bytes**, built with plain MSVC and no packer.
+`demo.exe` is **64,512 bytes**, built with plain MSVC and no packer.
 
 ![The ten scenes, each 10 seconds in (the title 24), left to right, top to bottom: Genesis, Grove, Reef, Megacity, Orbit, Night race, Hall, Core, Gothic cathedral, Pinke Geilheit](docs/scenes.jpg)
 
 ## Run
 
-    demo.exe        fullscreen, Esc quits, +/- volume, F2 photo, F free camera
+    demo.exe        fullscreen, Esc quits, +/- volume, space/P pause, N/B scene, F2 photo
     demo.exe -w     1280x720 window, resizable
 
 Needs OpenGL 4.5. A pink bar shows while the 15 shaders compile, in parallel where the driver supports it
 (about 3 s on the first launch here, a little less once the driver has cached them).
 
-## Photo and free camera
+## Pause, scene jumps and photo
 
 `F2` saves the current moment as `photo<n>.bmp` beside the demo: up to 3840x2160, every pixel shaded, 32 jittered
 passes. The picture pauses for a few seconds while it renders.
 
-`F` freezes the demo and lets you fly around: `WASD` move, `Q`/`E` down/up, `Shift` faster, drag with the left
-button or use the arrow keys to look, `N`/`B` next/previous scene. `F` again resumes. It also works during the
-credits, before the demo exits. The race hides its map and gauges meanwhile. Windows only.
+Space or `P` pauses and resumes. `N`/`B` jump to the next or previous scene; while paused they show the middle of
+that scene. `F2` also works while paused. These keys are Windows only.
 
 ## Updates and releases
 
@@ -39,14 +38,14 @@ Windows (Visual Studio 2022 C++ tools and Python 3):
     .\build.bat            demo.exe
     .\build.bat debug      demo_debug.exe
 
-Debug build keys: Space or `P` pauses, Left/Right seek 5 s, `D` jumps to the next scene, `R` restarts the demo, `1` normals, `2` march steps, `3` ambient occlusion,
+Debug build keys, in addition: Left/Right seek 5 s, `D` jumps to the next scene, `R` restarts the demo, `1` normals, `2` march steps, `3` ambient occlusion,
 `0` final image. `demo_debug.exe -shot` (add `-hd` for 1080p) writes 13 stills, frame timings and `music.wav`;
 add `-t=250` to render only that second. `-f=298` starts playback at that second.
 
 Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`; the program opens fullscreen, `-w`
 for a window. `sh packaging/flatpak.sh` builds a Flatpak for SteamOS / Steam Deck. The Linux version is
 experimental: the 0.4 Linux pre-release ran fine on a Steam Deck; 0.5 has not been tried on one yet. Under WSL's
-GPU driver the picture stays black. It has no photo key, free camera or self-update.
+GPU driver the picture stays black. It has no pause, scene-jump or photo keys and no self-update.
 
 ### Packing
 

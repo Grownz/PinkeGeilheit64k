@@ -155,7 +155,7 @@ void main(){
  c=pow(c*gain,vec3(1./2.2));
  c=mix(vec3(dot(c,vec3(.299,.587,.114))),c,1.08);
  c*=1.-.32*pow(length(cc*vec2(1.25,1)),2.5);
- if(SC==3&&S==3&&F.w==0.)c=hud(c,gl_FragCoord.xy);
+ if(SC==3&&S==3)c=hud(c,gl_FragCoord.xy);
  // dissolve edge glow, section flash, fade in/out, grain
  float e=dissolve(uv,T);
  if(mod(T,SEC)>SEC-BAR&&T<SEC*9.)c+=vec3(.6,.8,1)*exp(-abs(e)*60.)*.7;

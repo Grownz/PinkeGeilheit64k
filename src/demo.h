@@ -36,7 +36,6 @@ enum{TAA=10,POST=12,TEXT=14,BAKE,PROGS};  // programs 0..9: one per scene id; TA
 static unsigned prog[PROGS],tex[4],fbo[4],query;
 static int W,H,frameNo,dbgView,queryBusy;
 static float scale,maxScale,prevT;
-static float fly[8];                  // free camera: x,y,z,on, yaw,pitch
 static unsigned target;               // framebuffer the final pass draws into (0 = the window)
 
 static unsigned shader[PROGS];
@@ -174,8 +173,6 @@ static void uniforms(float t,float jx,float jy,float kick,float snare){
     gl.Uniform4f(0,(float)W,(float)H,t,prevT);
     gl.Uniform4f(1,jx,jy,kick,snare);
     gl.Uniform4f(2,scale,(float)dbgView,(float)(frameNo&1023),0);
-    gl.Uniform4f(3,fly[0],fly[1],fly[2],fly[3]);
-    gl.Uniform4f(4,fly[4],fly[5],0,0);
 }
 
 static void frame(double time){

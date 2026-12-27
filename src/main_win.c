@@ -1,5 +1,5 @@
-// Windows x64 host, no CRT. ESC quits; +/- set the volume; F2 saves a still; F = free camera; "-w" runs in a 1280x720 window.
-// Debug build (/DDEBUG): space or P = pause, arrows = seek 5 s, D = next scene, R = restart, 0-3 = views, "-shot" renders stills.
+// Windows x64 host, no CRT. ESC quits; +/- set the volume; space or P = pause; N/B = next/previous scene; F2 saves a still; "-w" runs in a 1280x720 window.
+// Debug build (/DDEBUG): arrows = seek 5 s, D = next scene, R = restart, 0-3 = views, "-shot" renders stills.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
@@ -74,11 +74,9 @@ static int has(const char *s,const char *k){
     return 0;
 }
 static int playFrom(int sample){ // nonzero on success
-#ifdef DEBUG
-    waveOutReset(wo);
+    waveOutReset(wo);                                        // for the scene jumps
     if(hdr.dwFlags) waveOutUnprepareHeader(wo,&hdr,sizeof hdr);
     memset(&hdr,0,sizeof hdr);
-#endif
     hdr.lpData=(char*)(pcm+sample*2); hdr.dwBufferLength=(NSAMP-sample)*4;
     return !waveOutPrepareHeader(wo,&hdr,sizeof hdr) && !waveOutWrite(wo,&hdr,sizeof hdr);
 }
@@ -149,53 +147,11 @@ static void shots(HDC dc,const char *cmd_){
 
 static int base,paused,audio;
 static double start,t;
-static int flying;
-static double flyFrom,lastStep;
-static POINT mouse;
-static __declspec(noinline) int down(int key){ return GetAsyncKeyState(key)&0x8000; }
-// WASD move, Q/E down/up, shift faster, drag or arrow keys look, N/B next/previous scene
-static void steer(float dt){
-    static int held;
-    POINT p; GetCursorPos(&p);
-    float dx=(float)(p.x-mouse.x),dy=(float)(p.y-mouse.y); mouse=p;
-    int moved=0;
-    prevT=(float)t-.0001f; if(GetForegroundWindow()!=win) return;
-    int scene=(int)(t/30);
-    float v=dt*(scene==0?.8f:5)*(down(VK_SHIFT)?4:1),turn=dt*1.5f;
-    float yaw=0,pitch=0;
-    if(down(VK_LBUTTON)){ yaw=-dx*.004f; pitch=-dy*.004f; }
-    yaw+=turn*(!!down(VK_LEFT)-!!down(VK_RIGHT)); pitch+=turn*(!!down(VK_UP)-!!down(VK_DOWN));
-    int ahead=!!down('W')-!!down('S'),side=!!down('D')-!!down('A'),up=!!down('E')-!!down('Q');
-    moved=yaw!=0||pitch!=0||ahead||side||up;
-    fly[4]+=yaw; fly[5]+=pitch;
-    float s=sn(fly[4]/6.2832f),c=sn(fly[4]/6.2832f+.25f);
-    fly[0]+=(ahead*s-side*c)*v; fly[2]+=(ahead*c+side*s)*v; fly[1]+=up*v;
-    int next=down('N')?1:down('B')?9:0;
-    if(next&&!held){
-        t=(scene+next)%10*30+15;
-        fly[0]=fly[1]=fly[2]=fly[4]=fly[5]=0; moved=1;
-    }
-    held=next;
-    if(moved) prevT=1e9f; // still: accumulate; moving: drop the history
-}
-static void freeCamera(void){ // F: freeze the demo and look around; F again resumes where it was
-    flying=!flying;
-    if(flying){
-        flyFrom=t; if(t>=300) t=285;   // from the credits: the title scene
-        fly[0]=fly[1]=fly[2]=fly[4]=fly[5]=0; fly[3]=1;
-        GetCursorPos(&mouse); lastStep=qpc();
-        if(audio) waveOutPause(wo);
-    }else{
-        t=flyFrom; fly[3]=0;
-        if(!paused){ if(audio) waveOutRestart(wo); start=qpc()-t; }
-    }
-}
 static void step(void){
     RECT c; GetClientRect(win,&c);
     int hidden=c.right<128||c.bottom<128;                    // minimised: keep the clock, draw nothing
     if(!hidden&&(c.right!=W||c.bottom!=H)) resize(c.right,c.bottom);
-    if(flying){ double now=qpc(); steer((float)(now-lastStep)); lastStep=now; }
-    else if(!paused){
+    if(!paused){
         t=qpc()-start;
         if(audio){ // the sound card is the master clock; QPC only smooths it
             MMTIME mt={TIME_SAMPLES};
@@ -261,22 +217,21 @@ void entry(void){
                 if(msg.wParam==VK_OEM_PLUS||msg.wParam==VK_ADD) volume(1);
                 if(msg.wParam==VK_OEM_MINUS||msg.wParam==VK_SUBTRACT) volume(-1);
             }
-            if(msg.message==WM_KEYDOWN&&!(msg.lParam&1<<30)){ // not on auto-repeat
-                if(msg.wParam=='F') freeCamera();
-                if(msg.wParam==VK_F2) photo(t);
-            }
+            if(msg.message==WM_KEYDOWN){
+                int k=(int)msg.wParam,once=!(msg.lParam&1<<30); double to=-1; // once: not on auto-repeat
+                if(once&&k==VK_F2) photo(t);
+                if(once&&(k==VK_SPACE||k=='P')){ paused=!paused; if(paused) waveOutPause(wo); else { waveOutRestart(wo); start=qpc()-t; } }
+                if(once&&(k=='N'||k=='B')) // while paused: stay paused, in the middle of the scene
+                    to=((t<300?(int)(t/30):9)+(k=='N'?1:9))%10*30+(paused?15:0);
 #ifdef DEBUG
-            if(msg.message==WM_KEYDOWN&&!flying){
-                int k=(int)msg.wParam; double to=-1;
                 if(k>='0'&&k<='3') dbgView=k-'0';
-                if(k=='R') to=0;                              // restart
-                if(k==VK_SPACE||k=='P'){ paused=!paused; if(paused) waveOutPause(wo); else { waveOutRestart(wo); start=qpc()-t; } }
-                if(k==VK_LEFT) to=t>5?t-5:0;
-                if(k==VK_RIGHT) to=t+5<NSAMP/(double)SR?t+5:t;
-                if(k=='D'&&t<300) to=((int)(t/30)+1)*30;     // next scene; from the last one, the credit
-                if(to>=0){ paused=0; t=to; base=(int)(to*SR); if(audio){ audio=playFrom(base); waveOutRestart(wo); } start=qpc()-to; }
-            }
+                if(k=='R') paused=0,to=0;                     // restart
+                if(k==VK_LEFT) paused=0,to=t>5?t-5:0;
+                if(k==VK_RIGHT) paused=0,to=t+5<NSAMP/(double)SR?t+5:t;
+                if(k=='D'&&t<300) paused=0,to=((int)(t/30)+1)*30; // next scene; from the last one, the credit
 #endif
+                if(to>=0){ t=to; base=(int)(to*SR); if(audio){ audio=playFrom(base); if(paused) waveOutPause(wo); else waveOutRestart(wo); } start=qpc()-to; }
+            }
             DispatchMessageA(&msg);
         }
         step();
