@@ -375,7 +375,7 @@ vec2 race3(vec3 p){
   vec3 g=vec3(e.x+5.95,p.y,e.y-5.95);
   d=min(max(length(g.xz)-.07,p.y-3.7),length(vec3(g.x-clamp(g.x,0.,4.4),p.y-3.5,g.z))-.035);
   U(res,d,53);
-  U(res,min(box(vec3(abs(g.x-3.2)-1.,p.y-3.4,g.z+.06),vec3(.1,.27,.07)),box(vec3(g.x-1.1,p.y-3.62,g.z+.05),vec3(.62,.13,.015))),58);
+  U(res,min(box(vec3(abs(g.x-3.2)-1.,p.y-3.4,g.z+.06),vec3(.1,.27,.07)),box(vec3(g.x-1.1,p.y-3.62,g.z+.05),vec3(.74,.13,.015))),58);
  }else res.x=min(res.x,p.y-6.7);
  // everything on wheels
  if(p.y>1.1)res.x=min(res.x,p.y-.9);else{
@@ -425,6 +425,20 @@ vec3 allGlow(vec3 p){
  if(abs(r.y)<6.){vec4 f=flow(r,p.y,1.);c+=carGlow(f.xyz,1.)*step(0.,f.w)*smoothstep(7.5,4.,abs(f.z));f=flow(r,p.y,-1.);c+=carGlow(f.xyz,1.)*step(0.,f.w)*smoothstep(7.5,4.,abs(f.z));}
  return c;
 }
+// glyph() plus the letters the artwork lacks: 21 y, 22 s, 23 H, 24 C, 25 w, 26 full stop, 27 g
+float bar(vec2 e,vec2 h){e=abs(e)-h;return max(e.x,e.y)/80.;}
+float sg(int c,vec2 e){
+ if(c<0)return 1.;
+ if(c==21||c==27)return min(glyph(c==21?18:13,e),min(bar(e-vec2(25,60),vec2(9,22)),bar(e-vec2(5,76),vec2(29,7))));
+ if(c==22)return glyph(9,(e-vec2(0,16))/.69)*.69;
+ if(c==23)return min(bar(vec2(abs(e.x)-28.,e.y),vec2(9,51)),bar(e,vec2(28,8)));
+ if(c==24)return glyph(12,e/1.46+vec2(0,16))*1.46;
+ if(c==25)return glyph(18,vec2(abs(e.x*1.2)-27.,e.y))/1.2;
+ if(c==26)return bar(e-vec2(0,40),vec2(12));
+ return glyph(c,e);
+}
+const int STD[48]=int[](-1,23,4,16,10,4,22,-1,9,8,-1,-1, 9,21,10,7,1,6,1,22,-1,9,8,-1, 5,13,2,13,16,16,7,4,11,-1,9,8, 24,7,6,11,14,21,19,1,11,-1,9,8); // the streets
+const int URL[13]=int[](8,16,11,12,3,27,6,13,25,26,2,4,8);                                            // trackglow.net
 Mat raceMat(int k,vec3 p,inout vec3 n){
  Mat m=Mat(vec3(.05),vec3(0),0.,.6,0.,0.);
  vec2 q=mod(p.xz+24.,48.)-24.,a=fold(q);
@@ -442,6 +456,11 @@ Mat raceMat(int k,vec3 p,inout vec3 n){
   if(kerbDist(q)<.35)line=0.;
   m.alb=mix(m.alb,vec3(.5),line*(.55+.45*g));m.rough=mix(m.rough,.35,line*.7);
   n=normalize(n+vec3(vn(p.xz*31.)-.5,0,vn(p.xz*31.+9.)-.5)*.05*far_);
+  vec3 r=route(p.xz);float d=bump(r.x,179.,204.,7.)-bump(r.x,365.,391.,7.);        // rubber left in the two corners,
+  if(d!=0.&&r.x<max(race(U_).x,race(U_+lead(U_,2)).x)-.6){                                                      // once a car has been there
+   float sk=smoothstep(.11,.05,abs(abs(r.y-2.65+.33*d)-.36))*abs(d)*(.75+.25*vn(p.xz*9.));
+   m.alb*=1.-.92*sk;m.metal=sk;m.rough=mix(m.rough,.6,sk); // "metal" black: no sheen left
+  }
  }else if(k==51){
   vec2 g=abs(fract(p.xz*1.2)-.5);
   m.alb=vec3(.16,.15,.14)*(.7+.5*vn(p.xz*9.))*(1.-.5*step(.47,max(g.x,g.y)));
@@ -464,9 +483,9 @@ Mat raceMat(int k,vec3 p,inout vec3 n){
   if(g.x<1.9){
    g=vec2((e.y<5.9?1.:-1.)*(1.1-g.x),g.y-3.62);
    m.alb=vec3(.01,.03,.35);m.emi=vec3(.01,.04,.4);
-   if(abs(abs(g.y)-.115)<.006||abs(abs(g.x)-.6)<.006)m.emi=vec3(.5);
-   int i=int(floor(g.x/.13+4.)),c=int(mod(dot(floor((p.xz+24.)/48.),vec2(1,2))+(q.x*q.y>0.?0.:1.),4.));
-   if(i>=0&&i<8&&i!=5)m.emi+=smoothstep(.02,-.02,glyph(i>5?i==6?9:8:NAMES[c*5+i],vec2((fract(g.x/.13)-.5)*117.,-g.y*620.)));
+   if(abs(abs(g.y)-.115)<.006||abs(abs(g.x)-.72)<.006)m.emi=vec3(.5);
+   int i=int(floor(g.x/.11+6.)),c=int(mod(dot(floor((p.xz+24.)/48.),vec2(1,2))+(q.x*q.y>0.?0.:1.),4.));
+   if(i>=0&&i<12)m.emi+=smoothstep(.02,-.02,sg(STD[c*12+i],vec2((fract(g.x/.11)-.5)*117.,-g.y*680.)));
   }else{
    bool stop=fract(T*.07+(q.x*q.y>0.?.5:0.))<.6;
    float y=(g.y-3.4)/.17;
@@ -495,9 +514,14 @@ Mat raceMat(int k,vec3 p,inout vec3 n){
    vec2 d=vec2(q.x-.095,.293-y);                           // lit by the two lamps: bright pools at the top
    float l=.05+1./(1.+700.*d.x*d.x+450.*d.y*d.y)+1./(1.+700.*(q.x+.095)*(q.x+.095)+450.*d.y*d.y);
    m.alb=c*.15;m.emi=c*l*.75;m.metal=0.;m.rough=.4;
-  }else if(q.y<-.99&&n.z*n.z+n.x*n.x>.5&&q.x<.13&&y<.27&&y>.19){m.alb=vec3(.6);m.metal=0.;m.rough=.5;
-   int i=int(floor(carQ.x/.045+2.5));
-   if(racing&&i>=0&&i<5)m.alb*=1.-smoothstep(.02,-.02,glyph(i,vec2((fract(carQ.x/.045+.5)-.5)*117.,(.23-y)*1900.)));}
+  }else if(q.y<-.99&&n.z*n.z+n.x*n.x>.5&&q.x<(racing?.19:.13)&&y<(racing?.286:.27)&&y>.19){m.alb=vec3(.6);m.metal=0.;m.rough=.5;
+   if(racing){ // the rivals advertise trackglow.net: white and violet-to-blue on the site's night blue
+    int i=int(floor(carQ.x/.028+6.5));
+    vec3 c=mix(vec3(.5,.2,1),vec3(.08,.35,1),sat(carQ.x/.3+.3));
+    float ink=i<0||i>12?0.:smoothstep(.02,-.02,sg(URL[i],vec2((fract(carQ.x/.028+.5)-.5)*100.,(.24-y)*2100.+16.)));
+    m.alb=vec3(.005);m.emi=mix(vec3(.012,.008,.035),i<5?vec3(1.3,1.25,1.5):c*2.2,ink)+c*step(y,.198)*2.;
+   }
+  }
   if(h==0.&&q.y<-.99&&abs(q.x-.095)<.02&&abs(y-.294)<.007)m.emi=vec3(9,9.5,10); // the plate lamps
   if(q.y>.98&&y>.26&&y<.36&&q.x>.18)m.emi=vec3(10,9.4,8.2);
   if(h==3.&&y>.7)m.emi=vec3(3,2.2,.8);
@@ -1121,6 +1145,10 @@ vec2 dom(vec3 p){
  wall=max(wall,-max(clere,x-4.95));                   // recessed panes
  wall=min(wall,max(abs(x-4.73)-.12,abs(p.y-7.45)-.09)); // string course
  U(res,max(wall,p.y-18.),31);
+ U(res,max(abs(clere-.1)-.08,abs(x-4.73)-.07)-.015,31);
+ U(res,max(abs(arch(vec2(zc,p.y-1.4),1.05,2.4)-.1)-.08,abs(x-8.6)-.07)-.015,31);
+ float east=min(length(p.xy-vec2(0,13.2))-3.55,max(arch(vec2(mod(p.x+.75,1.5)-.75,p.y-2.4),.6,4.6),abs(p.x)-3.75));
+ U(res,max(abs(east-.1)-.08,abs(p.z-48.)-.07)-.015,31);
  U(res,8.6-x,31);
  U(res,max(5.-x,abs(p.y-6.3)-.15),31);                 // aisle roof
  float v=6.8-length(vec2(x+2.,max(p.y-13.,0.)));       // pointed vault with ribs
