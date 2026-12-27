@@ -44,7 +44,7 @@ add `-t=250` to render only that second. `-f=298` starts playback at that second
 
 Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`; the program opens fullscreen, `-w`
 for a window. `sh packaging/flatpak.sh` builds a Flatpak for SteamOS / Steam Deck. The Linux version is
-experimental: the 0.4 Linux pre-release ran fine on a Steam Deck; 0.5 has not been tried on one yet. Under WSL's
+experimental: the 0.4 Linux pre-release ran fine on a Steam Deck; newer versions have not been tried on one yet. Under WSL's
 GPU driver the picture stays black. It has no pause, scene-jump or photo keys and no self-update.
 
 ### Packing
