@@ -3,19 +3,7 @@
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
 `demo.exe` is **65,024 bytes**, built with plain MSVC and no packer.
 
-| No. | Time | Scene | Shows |
-|-----|------|-------|-------|
-| 1 | 0:00 | Genesis | Animated Mandelbulb in a nebula, orbited by embers, a shock ring on each kick, ending on a slow zoom into it |
-| 2 | 0:30 | Grove | Mushroom forest in three sizes, water, god rays, spores |
-| 3 | 1:00 | Reef | Translucent moon jellyfish; clownfish, blue tang, Moorish idol, emperor angelfish, lionfish |
-| 4 | 1:30 | Megacity | Stacked air lanes, yellow cabs and police cruisers, street traffic, light streaks, neon adverts in rusty steel frames; each car you hear is one passing the camera |
-| 5 | 2:00 | Orbit | Turning station with its full name on the rear of the ring, engine plume, beacons and two shuttles, ringed gas giant and a lensing black hole |
-| 6 | 2:30 | Night race | Street race through a wet neon city: two rivals, traffic, two drifted corners, nitro finish; the round map and the rev counter show the car's real position, speed and gear, and the engine sound follows them |
-| 7 | 3:00 | Hall | Recessed tracery windows with leaded glass and matching light beams, ground fog, marble, Menger sponge |
-| 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
-| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes; 24 singers and their conductor in cassocks and draped surplices, singing, breathing and turning pages |
-| 10 | 4:30 | Pinke Geilheit | The title rises letter by letter from pink liquid metal, dripping; grand finale |
-| | 5:00 | Credit | (c) Grownz, 2026, then black and exit |
+![The ten scenes, each 10 seconds in, left to right, top to bottom: Genesis, Grove, Reef, Megacity, Orbit, Night race, Hall, Core, Gothic cathedral, Pinke Geilheit](docs/scenes.jpg)
 
 ## Run
 
