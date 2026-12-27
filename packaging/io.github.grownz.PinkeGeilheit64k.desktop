@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Pinke Geilheit
+Comment=A 64K intro
+Exec=demo
+Icon=io.github.grownz.PinkeGeilheit64k
+Categories=Graphics;

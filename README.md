@@ -55,8 +55,10 @@ Debug build keys: Space or `P` pauses, Left/Right seek 5 s, `D` jumps to the nex
 `0` final image. `demo_debug.exe -shot` (add `-hd` for 1080p) writes 13 stills, frame timings and `music.wav`;
 add `-t=250` to render only that second. `-f=298` starts playback at that second.
 
-Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`. The full Linux program has not
-been compiled or run; only `synth.h` was compiled and run under WSL.
+Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`; the program opens fullscreen, `-w`
+for a window. `sh packaging/flatpak.sh` builds a Flatpak for SteamOS / Steam Deck. The Linux version is
+experimental: it has rendered correctly only in Mesa's software renderer (under WSL's GPU driver the picture stays
+black), and sound, live playback and real hardware are untested. It has no photo key, free camera or self-update.
 
 ### Packing
 
@@ -113,7 +115,7 @@ when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled
 - Sidechain ducking, ping-pong delay, Schroeder reverb (8 combs, 2 all-passes per side), soft clip.
 - Am-F-C-G, with a different arrangement for each scene.
 
-The sound card position is the master clock (the Linux version of this is uncompiled). The shader's kick and snare envelopes come from the same
+The sound card position is the master clock (untested on Linux). The shader's kick and snare envelopes come from the same
 pattern functions that trigger the drums.
 
 ## Making-of: size against quality
@@ -156,4 +158,4 @@ pattern functions that trigger the drums.
 ## Not done
 
 No rasterised or meshlet geometry, multiple importance sampling, SSGI or voxel cone tracing, clearcoat or
-anisotropy, per-object motion blur outside the race, FXAA/SMAA fallback, or Linux fullscreen.
+anisotropy, per-object motion blur outside the race, FXAA/SMAA fallback.

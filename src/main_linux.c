@@ -1,7 +1,8 @@
-// Linux host: X11 + GLX + ALSA. ESC quits.
+// Linux host: X11 + GLX + ALSA. Fullscreen (-w for a window), ESC quits.
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/Xatom.h>
 #include <GL/gl.h>
 #include <GL/glx.h>
 #include <alsa/asoundlib.h>
@@ -33,19 +34,27 @@ static void *audio(void *unused){
         if(n<0){ if(snd_pcm_recover(snd,(int)n,1)<0) break; continue; }
         i+=(int)n;
         snd_pcm_sframes_t d; if(!snd_pcm_delay(snd,&d)) heard=i-(int)d;
+        if(i>=NSAMP){ snd_pcm_drain(snd); heard=NSAMP; return unused; } // or the clock stops just short of the end
     }
+    heard=0;                        // the device failed: carry on with the system clock
     return unused;
 }
 static double now(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9; }
 
-int main(void){
+int main(int argc,char **argv){
     Display *d=XOpenDisplay(0); if(!d) fatal("no display");
-    int w=1280,h=720,attr[]={GLX_RGBA,GLX_DOUBLEBUFFER,None};
+    int windowed=argc>1&&!strcmp(argv[1],"-w");
+    int w=windowed?1280:DisplayWidth(d,DefaultScreen(d)),h=windowed?720:DisplayHeight(d,DefaultScreen(d)),attr[]={GLX_RGBA,GLX_DOUBLEBUFFER,None};
     XVisualInfo *v=glXChooseVisual(d,DefaultScreen(d),attr); if(!v) fatal("no GL visual");
     XSetWindowAttributes a={0};
     a.colormap=XCreateColormap(d,RootWindow(d,v->screen),v->visual,AllocNone);
     a.event_mask=KeyPressMask;
     Window win=XCreateWindow(d,RootWindow(d,v->screen),0,0,w,h,0,v->depth,InputOutput,v->visual,CWColormap|CWEventMask,&a);
+    if(!windowed){ // ask the window manager (or gamescope) for fullscreen before the window appears
+        Atom full=XInternAtom(d,"_NET_WM_STATE_FULLSCREEN",False);
+        XChangeProperty(d,win,XInternAtom(d,"_NET_WM_STATE",False),XA_ATOM,32,PropModeReplace,(unsigned char*)&full,1);
+    }
+    XStoreName(d,win,"Pinke Geilheit");
     XMapWindow(d,win);
     glXMakeCurrent(d,win,glXCreateContext(d,v,0,True));
     initGL(w,h);
