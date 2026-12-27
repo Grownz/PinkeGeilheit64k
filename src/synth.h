@@ -339,6 +339,11 @@ static void synth(short *out){
                 rsend+=y*.8f;
             }
         }
+        if(s==7){ // the station's beacons blink and beep the title in Morse code, once per scene
+            static const unsigned m[]={0xBBA28E8Eu,0xB880EE88u,0xA2EA2A88u,0xA380EA8Eu,0xBB80EE8Bu,0xA3BB8BB8u,0xE8EEA02Bu,0xBB8EEEEEu,0x2BBB8EAAu};
+            int n=i*2/SPS&511;
+            if(n<287&&m[n>>5]<<(n&31)>>31){ float v=sn(i%48/48.f)*.05f; L+=v; R+=v*.4f; }
+        }
         if(s==6){ // whale song: three slow calls that rise and fall, moving with the whale from right to left
             float c=u-7; while(c>=7.5f) c-=7.5f;
             if(u>7&&u<29&&c<3.2f){

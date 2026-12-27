@@ -547,6 +547,9 @@ vec2 cathedral(vec3 p){
   U(res,box(vec3(x-7.55,p.y-.83,zc),vec3(.24,.06,1.5))-.02,11); // sill
  }
  U(res,box(vec3(x-6.6,p.y-5.25,p.z),vec3(1.5,.3,1e5)),11); // gallery ledge
+ // chessmen on the marble squares: one side hops on the kick, the other on the snare
+ vec3 b=vec3(x-3.333,p.y-.3*(p.x>0.?J.w:J.z),mod(p.z+.667,2.667)-1.333);float r=length(b.xz);
+ U(res,.7*min(min(length(vec2(r,b.y-1.2))-.25,max(r-.24,abs(b.y-.95)-.04)),min(max(r-.42,abs(b.y-.08)-.08),max(r-.34+.2*sat(b.y*1.3),abs(b.y-.5)-.5))),44);
  // suspended Menger sponge
  vec3 m=vec3(p.x,p.y-4.9,mod(p.z,24.)-12.);
  float bound=length(m)-2.;
@@ -1206,6 +1209,16 @@ vec2 pinkPool(vec3 p){
  // away from the title only its bounding box counts: the slab limits would stall the march there
  float l=length(max(vec3(abs(p.x)-5.8,p.y-6.8,abs(p.z)-.7),0.))+.1;
  if(l<.4)l=smin(min(word(p,0),word(p,1)),drips(p),.06);
+ vec3 k=p-vec3(4.6,h*.8-.05,2.2);                       // a rubber duck, of course
+ float q=length(k)-1.3;
+ if(q>.3)res.x=min(res.x,q);else{
+  k.xz*=rot(-.5+.5*sin(T*.4));k.xy*=rot(h*2.);k.x=abs(k.x);
+  q=smin((length((k-vec3(0,.2,-.05))/vec3(.44,.32,.62))-1.)*.32,length(k-vec3(0,.76,.28))-.29,.08);
+  q=smin(q,length(k-vec3(0,.48,-.62))-.07,.25);
+  float beak=(length((k-vec3(0,.72,.58))/vec3(.15,.05,.16))-1.)*.05;
+  trap=beak<q?1.:length(k-vec3(.12,.84,.52))<.06?2.:0.;q=min(q,beak)*.8;
+  if(q<res.x)res=vec2(q,36);
+ }
  float k2=.1+.3*(1.-smoothstep(10.,24.,u));          // meniscus: gooey while emerging
  if(l<res.x)res.y=35.;
  res.x=smin(res.x,l,k2);
@@ -1364,6 +1377,7 @@ Mat material(float id,vec3 p,inout vec3 n){
    m.emi=hallGlass(p.y,p.z)*w*(p.x>0.?2.2:.5);
   }
  }else if(k==13){m.alb=vec3(1,.72,.35);m.metal=1.;m.rough=.18;m.emi=vec3(1,.5,.15)*J.z*.25;}
+ else if(k==44){m.alb=p.x>0.?vec3(.6,.5,.36):vec3(.012);m.rough=.12;}
  else if(k==14){
   float r=length(p.xz);
   m.alb=vec3(.03);m.metal=.8;m.rough=.06+.25*step(.9,fract(r*2.));
@@ -1440,6 +1454,7 @@ Mat material(float id,vec3 p,inout vec3 n){
  else if(S==8&&k==46){map(p);return vestment(n);}
  else if(k==33){m.emi=vec3(9,4,1)*(.8+.4*vn(vec2(T*9.,p.x*7.)));}
  else if(k==34){m.alb=vec3(1,.11,.46);m.metal=1.;m.rough=.07;}
+ else if(k==36){map(p);m.alb=trap>1.?vec3(.005):trap>0.?vec3(.5,.07,.005):vec3(.5,.29,.005);m.rough=.26;m.emi=m.alb*.06;}
  else if(k==35){ // letters: the artwork's hatching while wet, then solid mirror-polished pink
   float solid=smoothstep(12.,21.,T-SEC*9.);
   m.alb=mix(vec3(1,.16,.55),vec3(1,.24,.6),solid);m.metal=1.;m.rough=mix(.16,.035,solid);
@@ -1662,6 +1677,19 @@ vec3 sparks(vec3 ro,vec3 rd,float tmax){
  return c;
 }
 
+vec3 rockets(vec3 d){ // over the finished title, and once more in the pool and on the letters
+ vec3 c=vec3(0);vec2 q=d.xy/max(-d.z,.1);
+ for(int i=0;i<5;i++){
+  float t=T*.533+float(i)*.37,f=fract(t),h=h21(vec2(floor(t),i));
+  vec2 e=q-vec2(float(i)*.42-.84+h*.3,.22+.25*fract(h*9.)-f*f*.1);
+  float a=atan(e.y,e.x)*3.8197+h*9.,k=(fract(a)-.5)/3.8197,m=h21(vec2(floor(a),h));
+  for(int j=1;j<5;j++){
+   vec2 s=length(e)*vec2(cos(k),sin(k))-vec2((1.-exp(-5.*f))*.07*(float(j)+m),0);
+   c+=(.55+.5*cos(h*40.+vec3(0,2,4)))*(1.-f)*(1.-f)*(40.*exp(-dot(s,s)*2e4)+3.*exp(-dot(s,s)*2e3))*(1.2-m);
+  }
+ }
+ return c*smoothstep(15.,16.,T-SEC*9.)*step(d.z,0.);
+}
 void main(){
  vec2 res=floor(R.xy*Q.x);
  vec2 uv=(gl_FragCoord.xy+J.xy)/res;
@@ -1696,7 +1724,7 @@ void main(){
     vec3 g=bd*260.;c+=step(.99,h31(floor(g)))*smoothstep(.5,.1,length(fract(g)-.5))*2.5;
     c=planet(o,d,c*g4.a+g4.rgb);
    }
-   else if(S==9)c=vec3(0); // black darkness
+   else if(S==9)c=rockets(d); // black darkness
    else c=env(d,0.);
    if(S==2){ // distant skyline + moving clouds
     float cl=vn(d.xz/(abs(d.y)+.08)*2.+T*.02)*.65+vn(d.xz/(abs(d.y)+.08)*7.)*.35;
@@ -1730,7 +1758,7 @@ void main(){
   vec2 e=(i<4?vec2(cos(float(i)*1.5708),sin(float(i)*1.5708))*3.68:vec2(0,1.45))*rot(T*.14);
   vec3 b=vec3(e,i<4?0.:1.2)-ro;
   float l=dot(b,rd),d2=max(dot(b,b)-l*l,0.);
-  if(l<primary+.1)col+=(i==4?vec3(.2,2,.6):vec3(3,.25,.2))*step(.82,fract(T*.93+float(i)*.5))*(exp(-d2*900.)*5.+.0016/(d2+.004));
+  if(l<primary+.1)col+=(i==4?vec3(.2,2,.6):vec3(3,.25,.2))*float((uint[](0xBBA28E8Eu,0xB880EE88u,0xA2EA2A88u,0xA380EA8Eu,0xBB80EE8Bu,0xA3BB8BB8u,0xE8EEA02Bu,0xBB8EEEEEu,0x2BBB8EAAu,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u)[int(T*17.06667)>>5&15]<<(int(T*17.06667)&31))>>31)*(exp(-d2*900.)*5.+.0016/(d2+.004));
  }
  if(S==3){ // tyre smoke through the corners, nitro at the exhausts
   float u=T-150.;
@@ -1748,6 +1776,14 @@ void main(){
   }
  }
  if(S==2)col=holo(ro,rd,primary,col);
+ if(S==8)for(int i=80;i>0;i--){ // candles floating over the pews
+  float k=floor(ro.z/.4)+float(i),h=h21(vec2(k,5));
+  vec3 b=vec3(h*8.-4.,4.2+3.*fract(h*17.)+.12*sin(T+h*40.),k*.4)-ro;
+  float l=dot(b,rd);vec3 q=rd*l-b;
+  if(l<.3||l>primary||k>85.)continue;
+  if(abs(q.x)<.035&&abs(q.y+.25)<.2)col=vec3(.75,.55,.35)*(1.+q.y*1.5);
+  q.y*=.5;col+=vec3(3,1.5,.4)*(exp(-dot(q,q)*1200.)*2.+.0012/(dot(q,q)+.004));
+ }
  if(S==8)col=mix(col,vec3(.32,.3,.34),smoke(ro,rd,primary)*.55);
  if(S==7)for(int i=0;i<24;i++){ // the engine's exhaust: puffs of light streaming aft, shock bright near the nozzle
   float x=float(i)/24.,r=.15+x*.25;
