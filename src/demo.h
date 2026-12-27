@@ -19,6 +19,8 @@
  X(void,FramebufferTexture2D,(unsigned,unsigned,unsigned,unsigned,int)) \
  X(void,ActiveTexture,(unsigned)) \
  X(void,TexStorage2D,(unsigned,int,unsigned,int,int)) \
+ X(void,TexImage3D,(unsigned,int,int,int,int,int,int,unsigned,unsigned,const void*)) \
+ X(void,FramebufferTextureLayer,(unsigned,unsigned,unsigned,int,int)) \
  X(void,GenerateMipmap,(unsigned)) \
  X(void,GenQueries,(int,unsigned*)) \
  X(void,BeginQuery,(unsigned,unsigned)) \
@@ -30,7 +32,7 @@
 #define NAME(r,n,a) "gl" #n "\0"
 static struct{ GLF(DECL) } gl;
 
-enum{TAA=10,POST=12,TEXT=14,PROGS};  // programs 0..9: one per scene id; TAA and post: +1 while the race is on
+enum{TAA=10,POST=12,TEXT=14,BAKE,PROGS};  // programs 0..9: one per scene id; TAA and post: +1 while the race is on
 static unsigned prog[PROGS],tex[4],fbo[4],query;
 static int W,H,frameNo,dbgView,queryBusy;
 static float scale,maxScale,prevT;
@@ -80,6 +82,47 @@ static void resize(int w,int h){
     W=w; H=h;
 }
 
+static void volume3(unsigned t,int w,int h,int d,int fmt,const void *data){
+    glBindTexture(0x806F /*3D*/,t);
+    gl.TexImage3D(0x806F,0,fmt,w,h,d,0,0x1903 /*RED*/,GL_FLOAT,data);
+    glTexParameteri(0x806F,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(0x806F,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+}
+#define QUANT .022f
+// The choir. Each surplice is a volume of signed distances, 68 x 102 x 88 cells, kept as the few 3D cosine waves that matter:
+// lowest frequencies first, shell by shell. A GPU pass per slice then models the figures around them.
+static void bakeChoir(void){
+    enum{X=88,Y=102,Z=68,A=43,B=23,C=33};
+    static const int size[]={X,Y,Z},waves[]={A,B,C};
+    static float v[3][X*Y*Z],cloth[3][X*Y*Z];
+    const signed char *p=(const signed char*)shd[SH_CLOTH];
+    for(int body=0;body<3;body++){
+        for(int r=0;r<64;r++) for(int a=0;a<A;a++) for(int b=0;b<B;b++) for(int c=0;c<C;c++)
+            if((a*a*37+b*b*131+c*c*62)>>10==r){ int x=*p++; if(r<3) x=x*128+*p++; v[0][(a*B+b)*C+c]=x*(QUANT/781.3f); }
+        for(int k=0;k<3;k++){                        // one axis at a time; the axis just done moves to the end
+            int n=size[k],m=waves[k],rest=k==0?B*C:k==1?C*X:X*Y;
+            float *out=k<2?v[k+1]:cloth[body]; memset(out,0,sizeof v[0]);
+            for(int i=0;i<n;i++) for(int w=0;w<m;w++){
+                float f=sn((2*i+1)*w/(4.f*n)+.25f)*(w?1.41421f:1);
+                for(int j=0;j<rest;j++) out[j*n+i]+=v[k][w*rest+j]*f;
+            }
+        }
+    }
+    unsigned t[3]; glGenTextures(3,t);
+    gl.ActiveTexture(0x84C3); volume3(t[0],Z,Y,3*X,0x822E /*R32F*/,cloth);
+    gl.UseProgram(prog[BAKE]);
+    for(int i=0;i<2;i++){
+        int w=i?96:128,h=i?128:208,d=i?1040:300;
+        gl.ActiveTexture(0x84C4+i); volume3(t[1+i],w,h,d,0x881A,0);
+        glViewport(0,0,w,h);
+        for(int z=0;z<d;z++){
+            gl.FramebufferTextureLayer(0x8D40,0x8CE0,t[1+i],0,z);
+            gl.Uniform4f(1,(float)z,(float)i,0,0); glRects(-1,-1,1,1);
+        }
+    }
+    gl.ActiveTexture(0x84C0); glDeleteTextures(1,t);
+}
+
 static void initGL(int w,int h){ // the host provides fatal(), getProc() and progress(0..1)
     void **f=(void**)&gl;
     for(const char *n=GLF(NAME);*n;n++){ if(!(*f++=getProc(n))) fatal("OpenGL 4.5 required"); while(*n) n++; }
@@ -90,7 +133,7 @@ static void initGL(int w,int h){ // the host provides fatal(), getProc() and pro
     if(threads) threads(~0u);
     for(int i=0;i<10;i++) build(i,i,shd[SH_SCENE]);
     for(int i=0;i<2;i++){ build(TAA+i,3*i,shd[SH_TAA]); build(POST+i,3*i,shd[SH_POST]); }
-    build(TEXT,0,shd[SH_TEXT]);
+    build(TEXT,0,shd[SH_TEXT]); build(BAKE,8,shd[SH_BAKE]);
     for(int n=0;n<PROGS;){                       // the bar keeps moving while they compile
         n=0;
         for(int i=0;i<PROGS;i++){ int c=1; if(threads) gl.GetProgramiv(prog[i],0x91B1 /*COMPLETION_STATUS*/,&c); n+=c!=0; }
@@ -111,7 +154,8 @@ static void initGL(int w,int h){ // the host provides fatal(), getProc() and pro
     gl.BindFramebuffer(0x8D40,fbo[3]); gl.FramebufferTexture2D(0x8D40,0x8CE0,GL_TEXTURE_2D,tex[3],0);
     // bake the title lettering once and leave it bound to texture unit 2
     glViewport(0,0,1040,720); gl.UseProgram(prog[TEXT]); glRects(-1,-1,1,1);
-    gl.ActiveTexture(0x84C2); glBindTexture(GL_TEXTURE_2D,tex[3]); gl.ActiveTexture(0x84C0);
+    gl.ActiveTexture(0x84C2); glBindTexture(GL_TEXTURE_2D,tex[3]);
+    bakeChoir();
     // one tiny draw per program: drivers finish compiling at first use, which would stutter mid-demo
     for(int i=0;i<TEXT;i++){
         gl.UseProgram(prog[i]);

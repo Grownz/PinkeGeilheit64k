@@ -117,7 +117,7 @@ void main(){
  vel=clamp(vel,S==3?-.06:-.03,S==3?.06:.03);
  if(R.w>=T)vel=vec2(0);
  float focus=length(ta-ro);
- if(S==1||S==4||S==6)focus=6.;if(S==7)focus=length(ro)-2.;if(S==8)focus=16.;if(S==9)focus=length(ro);if(S==2)focus=18.;if(S==0)focus=length(ro)-1.05;
+ if(S==1||S==4||S==6)focus=6.;if(S==7)focus=length(ro)-2.;if(S==8)focus=mix(16.,5.3,choirLook(T-240.));if(S==9)focus=length(ro);if(S==2)focus=18.;if(S==0)focus=length(ro)-1.05;
  float ap=S==0?.006:S==1?.004:S==5?.0035:S==4?.0018:S==6?.0028:S==9?.0025:.0008;
  float dd=dist(d),coc=min(abs(dd-focus)/max(dd,.1)*ap,.012); // moving cars store a negative depth
  if(S==3)coc=0.;

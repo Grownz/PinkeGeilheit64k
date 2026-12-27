@@ -48,5 +48,5 @@ static void unpack(void){
         raw=raw<<8|c; kind=kind<<8|k; if(k>2||k!=(runs&255)) runs=runs<<8|k;
         depth+=(c=='(')-(c==')');
     }
-    const char *p=sh_blob; for(int i=0;i<5;i++){ shd[i]=p; while(*p++); }
+    const char *p=sh_blob; for(int i=0;i<7;i++){ shd[i]=p; while(*p++); } // the last is not text and may run on
 }

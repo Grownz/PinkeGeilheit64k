@@ -977,7 +977,7 @@ void organ(vec3 p,inout vec2 res){
  d=max(d,-box(q-vec3(0,mouth+.06,-rad),vec3(.105,.065,.07)));       // the mouth
  d=min(d,box(q-vec3(0,mouth+.14,-rad+.016),vec3(.11,.016,.03)));  // upper lip
  if(d<res.x){res=vec2(d,42);pipeNote=amp;}
- lim=min(lim,.21-abs(p.x-x)+.035);
+ lim=min(lim,abs(.21-abs(p.x-x))+.035);   // abs: beside the last pipe it must not turn negative
  // gallery, case posts, crown mouldings
  float wood=box(p-vec3(0,4.85,47.2),vec3(5.35,.4,.75))-.02;
  wood=min(wood,box(vec3(abs(p.x)-5.12,p.y-9.7,p.z-47.25),vec3(.17,4.6,.2))-.02);
@@ -990,86 +990,123 @@ void organ(vec3 p,inout vec2 res){
  gold=min(gold,length(vec3(abs(p.x)-5.12,p.y-14.55,p.z-47.25))-.24);
  U(res,gold,13);
 }
-// ---- the choir: red cassocks, pleated white surplices, ruffs and open hymn books ----
-vec3 figQ;float figH,figPart,figLead; // of the figure nearest the last map() sample
-// q: feet at the origin, facing -z. parts: 0 cassock, 1 surplice, 2 skin, 3 hair, 4 cover, 5 page, 6 ruff
-float figPartOf; void F_(inout float d,float e,float part){if(e<d){d=e;figPartOf=part;}}
-float figure(vec3 q,float h,float lead_){
- float d=length(q.xz*vec2(1,1.25))-mix(.23,.17,sat(q.y/.7));
- d=max(d,max(q.y-.7,-q.y));figPartOf=0.;
- float yy=sat((q.y-.5)/.8);
- float s=length(q.xz*vec2(1,1.3))-mix(.26,.14,yy*yy)-.012*sin(atan(q.x,-q.z)*24.)*(1.-yy);
- F_(d,max(s,max(q.y-1.31,.5-q.y))*.8,1.);
- vec3 m=vec3(abs(q.x),q.y,q.z);
- float swing=lead_*(.1+.09*sin(T*6.7+sign(q.x)*.8));      // the conductor beats time
- vec3 a=vec3(.16,1.22,0),b=lead_>.5?vec3(.38,1.3+swing,.02-.22):vec3(.15,.93,-.19);
- vec3 pa=m-a,ba=b-a;float k=sat(dot(pa,ba)/dot(ba,ba));
- F_(d,(length(pa-ba*k)-mix(.06,.1,k))*.9,1.);              // wide sleeves
- F_(d,length(m-(lead_>.5?b+vec3(.03,.09,-.02):vec3(.1,.97,-.27)))-.032,2.); // hands
- F_(d,length(q-vec3(0,clamp(q.y,1.25,1.34),0))-.055,2.);    // neck
- F_(d,length(vec2(length(q.xz)-.072,q.y-1.315))-.022-.004*sin(atan(q.x,q.z)*30.),6.);
- vec3 v=q-vec3(0,1.46,-.005);
- F_(d,(length(v/vec3(.092,.115,.098))-1.)*.09,2.);
- float hair=length(v-vec3(0,.028,.014))-.108;
- if(h>.72)hair=min(hair,length((q-vec3(0,clamp(q.y,1.28,1.46),.05))*vec3(1,1,1.4))-.095); // long hair
- F_(d,max(hair,.108-length(q-vec3(0,1.44,-.11))),3.);
- if(lead_<.5){                                             // the open book, tilted towards the face
-  vec3 c=q-vec3(0,1.02,-.28);c.yz*=rot(.65);c.y-=abs(c.x)*.3;
-  F_(d,box(c,vec3(.135,.012,.095)),4.);
-  F_(d,box(c-vec3(0,.017,0),vec3(.122,.008,.083)),5.);
+// ---- the choir: red cassocks, draped white surplices, ruffs, music books. bake.frag made the volumes ----
+layout(binding=4) uniform sampler3D BODY; // r linen, g wool, a black
+layout(binding=5) uniform sampler3D HEAD; // 0-7 heads (r skin, g hair, b linen, a wool), 8 hands and book, 9 the conductor's forearm
+vec3 figP;float figH;int figK,figC; // of the last map() sample: place inside its volume, person, volume (-1 to -3 bodies), material
+// box lo..lo+size holds volume k of the atlas; o = distance to the box, valid when that is all there is to know
+void part(vec3 p,vec3 lo,vec3 size,int k,float h,float scale,inout vec2 res){
+ vec3 u=(p-lo)/size,v=clamp(u,.006,.994);
+ float o=length((u-v)*size)*scale;
+ if(o>.05||o>res.x){lim=min(lim,max(o,.05));return;}   // bounds go to lim: as distances they would darken ao()
+ vec4 t=k<0?texture(BODY,vec3(v.xy,(v.z-float(k+1))/3.)):texture(HEAD,vec3(v.xy,(v.z+float(k))/10.));
+ int c=t.x<t.y?0:1;if(t.z<t[c])c=2;if(t.w<t[c])c=3;
+ float d=t[c]*scale;if(o>0.)d=length(vec2(max(d,0.),o));
+ if(d<res.x){res=vec2(d,46);figP=p;figH=h;figK=k;figC=c;}
+}
+// feet at the origin, facing -z
+void person(vec3 q,int b,int k,float h,float size,inout vec2 res){
+ float o=length(max(abs(q-vec3(0,.86,-.04)*size)-vec3(.46,.88,.42)*size,0.));
+ if(o>.12){lim=min(lim,o);return;}
+ q/=size;float young=k<3?1.14:1.,breath=sin(T*1.5+h*6.);
+ vec3 p=q;p.xz/=1.+.012*breath*smoothstep(.9,1.2,q.y);
+ if(fract(h*5.)<.5&&b<2)p.x=-p.x;
+ part(p,vec3(-.46,0,-.44),vec3(.92,1.48,.72),-1-b,h,size,res);
+ // the head nods and turns over its neck: down to the book, up to the conductor
+ p=q-vec3(0,1.49,.025);
+ float up=smoothstep(-.3,.3,sin(T*.45+h*40.));
+ if(b<2){p.yz*=rot(.1-.24*up+.03*breath);p.xz*=rot((fract(h*9.)-.5)*.5+.08*sin(T*.7+h*20.));}
+ else p.yz*=rot(-.06+.05*sin(T*3.35));
+ p=p/young+vec3(0,-.11,.02);
+ float jaw=k<7?.004+.012*abs(sin(T*1.7+h*3.))*(.6+.4*sin(T*4.19+h*2.)):0.;
+ if(p.z<.0)p.y+=jaw*sat((-.0705-p.y)/(jaw+.006))*smoothstep(-.02,-.05,p.z)*smoothstep(-.18,-.125,p.y);
+ part(p,vec3(-.135,-.215,-.155),vec3(.27,.36,.3),k,h,size*young,res);
+ if(b<2){
+  p=q-vec3(0,1.255+.035*float(b),-.4);p.yz*=rot(.15*sin(h*30.)-.3);
+  part(p,vec3(-.19,-.18,-.05),vec3(.38,.32,.15),8,h,size,res);
+  float leaf=fract(T*.05+h*7.)*20.;
+  if(leaf<1.){ // turning a page
+   p.z-=.012;p.xz*=rot(.25+2.64*smoothstep(0.,1.,leaf));p.x-=.077;p.z-=.012*sin(p.x*40.);
+   float d=box(p,vec3(.075,.108,.0015))*.8*size;
+   if(d<res.x){res=vec2(d,46);figP=p;figH=h;figK=8;figC=2;}
+  }
+ }else{ // beating time
+  p=q-vec3(.33,1.2,-.13);p.xy*=rot(-.1+.16*sin(T*3.35));p.yz*=rot(.5+.13*sin(T*6.7));
+  part(p,vec3(-.11,-.05,-.11),vec3(.22,.5,.22),9,h,size,res);
  }
- return d;
 }
-void person(vec3 q,float h,float lead_,float size,inout vec2 res){
- q/=size;
- float d=figure(q,h,lead_)*size;
- if(d<res.x){res=vec2(d,46);figQ=q;figH=h;figPart=figPartOf;figLead=lead_;}
-}
-// two arcs around the conductor, everyone facing them: boys in front, grown-ups on a step behind
+// two curved groups on either side of the conductor, everyone facing them: boys in front, grown-ups behind
 void singers(vec3 p,vec2 v,float row,inout vec2 res){
- float R_=2.35+.7*row,step_=.245-.055*row,y=p.y-.12-.42*row;
- float i=clamp(floor(atan(v.x,v.y)/step_-row*.5+.5),-7.-2.*row,7.+row),th=(i+row*.5)*step_;
- vec2 o=vec2(sin(th),cos(th));
- float h=h21(vec2(i,row*7.+3.));
- vec3 q=vec3(dot(v,vec2(o.y,-o.x)),y,dot(v,o)-R_);
- q.x+=sin(T*1.6+h*6.)*.012*q.y;                            // a slight sway as they sing
- person(q,h,0.,.84+.14*row+.1*fract(h*7.),res);
- U(res,max(abs(length(v)-R_)-.33,y),31);                   // the stone step they stand on
+ float R_=2.2+.85*row,step_=.29-.044*row,l=length(v);
+ float o=max(max(abs(l-R_)-.52,p.y-1.55-.35*row),-v.y-.9);
+ if(o>.1){lim=min(lim,o);return;}
+ float a=atan(v.x,v.y)/step_,i=sign(a)*clamp(floor(abs(a)+.5),1.,5.+2.*row);
+ float h=h21(vec2(i,row*7.+3.)),th=(i+.1*(fract(h*17.)-.5))*step_;
+ vec2 e=vec2(sin(th),cos(th));
+ vec3 q=vec3(dot(v,vec2(e.y,-e.x)),p.y,dot(v,e)-R_-.16*(fract(h*29.)-.5));
+ q.xz*=rot((fract(h*13.)-.5)*.4);
+ q.x+=sin(T*.9+h*6.)*.012*q.y;                              // a slight sway as they sing
+ lim=min(lim,abs(sin(step_*(abs(abs(a)-abs(i))-.5)))*l+.03);
+ int n=int(abs(i)*2.+step(0.,i));
+ person(q,n&1,row<1.?n%3:3+n%4,h,row<1.?.76+.1*fract(h*7.):.95+.1*fract(h*7.),res);
 }
 void choir(vec3 p,inout vec2 res){
- vec2 v=p.xz-vec2(0,40.2);
- float r=length(v),far_=max(max(2.-r,r-3.6),p.y-2.4);
- if(r<1.)person(vec3(-v.x,p.y-.22,-v.y),.3,1.,1.08,res);   // the conductor, their back to us
- else res.x=min(res.x,r-.75);
- if(far_>.15){res.x=min(res.x,far_);return;}
+ vec2 v=p.xz-vec2(0,39.9);
+ person(vec3(-v.x,p.y,-v.y),2,7,.35,1.06,res);              // the conductor, their back to us
  singers(p,v,0.,res);
  singers(p,v,1.,res);                                      // two calls: as a loop the back row went missing
 }
-Mat vestment(){
- Mat m=Mat(vec3(.5),vec3(0),0.,.85,0.,0.);
- vec3 q=figQ;int k=int(figPart);
- vec3 red=vec3(.2,.006,.022),white=vec3(.78,.76,.72);
- m.alb=k==0?red:k==1||k==6?white:k==4?vec3(.012,.13,.11):vec3(.82,.79,.68);
- if(k==2){
-  m.alb=vec3(.62,.36,.25)*(.85+.3*fract(figH*3.));m.rough=.6;
-  if(q.z<-.06&&figLead<.5){
-   float open=.35+.65*abs(sin(T*4.19+figH*9.));            // singing
-   if(length((q.xy-vec2(0,1.418))/vec2(.024,.006+.018*open))<1.)m.alb=vec3(.05,.005,.008);
-   if(length(vec2(abs(q.x)-.033,(q.y-1.483)*1.6))<.012)m.alb=vec3(.03);
+Mat vestment(inout vec3 n){
+ Mat m=Mat(vec3(.7,.68,.65),vec3(0),0.,.85,0.,0.);
+ int k=figK,c=figC;vec3 q=figP;float r=fract(figH*13.)*(k==4?.7:1.),x=abs(q.x);
+ const vec3 WOOL=vec3(.15,.005,.015);
+ if(c==1||c==3)m.alb=WOOL;
+ if(k<0){
+  if(c==3)m.alb=vec3(.008);
+  if(c==1&&k==-3&&q.y>.6){m.alb=vec3(.42,.007,.012);m.rough=.5;}
+  if(c==3&&q.y<.2)m.rough=.3;
+  return m;
+ }
+ if(k==8&&c>0){
+  if(c==1){ // the cover: teal with a white title block, or red
+   m.alb=fract(figH*23.)<.8?vec3(.008,.085,.1):vec3(.35,.015,.012);m.rough=.4;
+   if(abs(q.y-.045)<.014||abs(q.y-.02)<.004)m.alb=vec3(.7);
+  }else if(x>.012&&x<.15&&abs(q.y)<.1&&fract(q.y*50.)<.45)m.alb*=.45+.4*step(.4,vn(q.xy*vec2(330,50)));
+  return m;
+ }
+ if(c==0){ // skin
+  m.alb=mix(vec3(.62,.36,.26),vec3(.3,.15,.09),pow(fract(figH*3.),4.))*(.92+.16*vn(q.xy*90.));m.rough=.5;m.sss=.35;
+  if(k<8){
+   float lip=length(vec2(max(x-.009,0.),(q.y+.0705)*1.1));
+   vec3 brown=mix(vec3(.02,.012,.008),vec3(.25,.13,.05),step(r,.3));
+   m.alb*=mix(vec3(1),vec3(1.05,.72,.7),exp(-dot(q.xy-vec2(sign(q.x)*.042,-.032),q.xy-vec2(sign(q.x)*.042,-.032))*2500.)*.6); // cheeks
+   if(q.z<-.04){
+    m.alb*=mix(vec3(1),vec3(.9,.5,.5),smoothstep(.0125,.009,lip));
+    if(q.z>-.083&&lip<.011)m.alb=vec3(.05,.006,.008);      // open mouth
+    vec2 e=vec2(x-.031,q.y);
+    m.alb=mix(m.alb,brown,.75*smoothstep(.0045,.002,abs(e.y-.0235+e.x*e.x*9.))*smoothstep(.021,.016,abs(e.x)));
+    float eye=length(e*vec2(.62,1.));
+    if(eye<.0078){ // lid, lashes, and a slit of the eye below
+     float s=e.y+.001+e.x*e.x*10.;
+     m.alb=s>.0025?m.alb*.8:s>0.?vec3(.02):length(e+vec2(0,.003))<.0055?vec3(.03,.025,.02):vec3(.55);
+     if(s<.0025)m.rough=.15;
+    }
+   }
   }
  }
- if(k==3)m.alb=fract(figH*13.)<.3?vec3(.42,.26,.08):fract(figH*13.)<.8?vec3(.09,.04,.015):vec3(.012);
- if(k==5&&abs(q.x)>.012&&fract(q.y*95.+q.z*40.)<.35)m.alb*=.45;       // staves and words
- if(k==1&&figLead>.5&&q.z>.03&&q.y>.82){                  // the hood: a red V edged in black
-  float e=abs(q.x)-(q.y-.86)*.4;
-  if(e<.035)m.alb=e<0.?vec3(.55,.01,.012):vec3(.008);
+ if(c==1){ // hair
+  m.alb=(r<.3?vec3(.36,.2,.07):r<.75?vec3(.075,.035,.015):k==5?vec3(.25):vec3(.012))*(.55+.9*vn(vec2(atan(q.x,q.z)*40.,q.y*30.)));m.rough=.45;
+  if(k==7)m.alb*=vec3(1.3,1.,.8);
  }
- m.emi=m.alb*vec3(.13,.11,.09);                            // candle fill, so they read in the dim apse
+ if(c==3&&k<8&&q.y>-.09){m.alb=vec3(.012);m.rough=.2;}      // spectacles
  return m;
 }
 vec2 dom(vec3 p){
  vec2 res=vec2(p.y,30);
  float x=abs(p.x),zc=mod(p.z,4.)-2.;
+ if(x<3.8&&p.z>35.&&p.z<43.2&&p.y<4.){          // around the choir the church is just a distance to its nearest wall
+  lim=min(4.15-x,min(43.6-p.z,p.z-34.6));choir(p,res);return res;
+ }
  vec2 q=vec2(x-4.8,abs(zc)-2.);                       // clustered piers
  float pier=length(q)-.34-.14*smoothstep(.7,.3,p.y)-.07*smoothstep(.3,.0,abs(p.y-5.9));
  pier=min(pier,min(length(vec2(abs(q.x)-.36,q.y)),length(vec2(q.x,abs(q.y)-.36)))-.12);
@@ -1089,7 +1126,7 @@ vec2 dom(vec3 p){
  U(res,min(shell,max(rib*.9-.08,shell-.15)),31);
  U(res,48.-p.z,31);
  if(p.z>45.8&&abs(p.x)<5.6)organ(p,res);else res.x=min(res.x,max(45.9-p.z,abs(p.x)-5.5));
- if(p.y<1.6&&p.z<39.){ // pews
+ if(p.y<1.6&&p.z<34.8){ // pews
   // each part repeats around its own centre: as one group, the next bench's backrest could be
   // nearer than the returned distance, and rays stepped through it (flickering holes)
   float bx=x-2.15;
@@ -1097,11 +1134,10 @@ vec2 dom(vec3 p){
               box(vec3(bx,p.y-.72,mod(p.z+.22,1.4)-.7),vec3(1.45,.32,.035)));     // backrest
   d=min(d,box(vec3(abs(bx)-1.45,p.y-.5,mod(p.z+.05,1.4)-.7),vec3(.05,.5,.26)));   // ends
   U(res,d,32);
- }else if(p.z<39.)res.x=min(res.x,p.y-1.45);
- float bz=abs(p.z-41.6)-2.3;
- if(bz>.2||abs(p.x)>3.6)res.x=min(res.x,max(bz,abs(p.x)-3.4));else choir(p,res);
+ }else if(p.z<34.8)res.x=min(res.x,p.y-1.45);
+ lim=min(lim,max(max(abs(p.z-41.)-2.2,x-3.7),.05));       // the choir's box
  // altar, reredos and candles
- U(res,min(box(p-vec3(0,.2,44.),vec3(3.2,.2,1.6)),box(p-vec3(0,1.,44.2),vec3(1.6,.6,.55))),31);
+ U(res,min(box(p-vec3(0,.2,44.6),vec3(3.2,.2,.9)),box(p-vec3(0,1.,44.2),vec3(1.6,.6,.55))),31);
  U(res,box(p-vec3(0,1.72,44.2),vec3(1.7,.12,.6)),13);
  vec3 k=p-vec3(clamp(floor(p.x/.55+.5),-3.,3.)*.55,2.2,44.);
  U(res,max(length(k.xz)-.035,abs(k.y)-.35),32);
@@ -1224,7 +1260,7 @@ float shadow(vec3 p,vec3 L,float tmax){ // SDF soft shadow with penumbra estimat
 }
 float ao(vec3 p,vec3 n){
  float o=0.,s=1.,k=S==0?.35:1.;
- for(int i=1;i<=(S==3?3:5);i++){float h=.07*float(i)*k;o+=(h-map(p+n*h).x)/k*s;s*=.7;}
+ for(int i=1;i<=(S==3?3:5);i++){float h=.07*float(i)*k;o+=(h-(S==8?min(map(p+n*h).x,h):map(p+n*h).x))/k*s;s*=.7;}  // scene 8: choir volumes keep silent from afar
  return sat(1.-1.7*o);
 }
 
@@ -1381,8 +1417,15 @@ Mat material(float id,vec3 p,inout vec3 n){
   vec2 g=vec2(p.x+p.z,p.x-p.z)*.9;
   float v=vn(p.xz*1.7+vn(p.xz*4.)*2.);
   m.alb=mix(vec3(.11,.075,.055),vec3(.36,.32,.26),mod(floor(g.x)+floor(g.y),2.))*(.75+.4*v);m.rough=.14;
+  if(p.z>34.9&&abs(p.x)<4.2){ // the choir's own floor: cream, taupe and blue-black slabs
+   g*=1.9;float row=floor(g.y),u=g.x+row*.62,i=floor(u/2.),h=h21(vec2(i,row)),two=step(.45,fract(h*7.));
+   vec2 e=vec2(fract(u/2.)*2.,g.y-row);h=fract(h+two*floor(e.x)*.37);if(two>0.)e.x=fract(e.x);
+   e=min(e,vec2(2.-two,1)-e);
+   m.alb=(h<.3?vec3(.035,.045,.06):h<.65?vec3(.42,.35,.25):vec3(.19,.155,.13))*(.7+.5*v)*smoothstep(.0,.025,min(e.x,e.y));
+   m.rough=.38+.2*v;
+  }
  }else if(k==31){
-  if((abs(p.x)>4.9&&p.y<14.)||p.z>47.8){
+  if(abs(p.x)>4.9?p.y<14.&&p.z<47.8:p.z>47.8){
    vec3 e=domGlass(p);
    if(e.r+e.g+e.b>0.){m.alb=vec3(.01);m.rough=.12;m.emi=e*1.9;return m;}
   }
@@ -1394,7 +1437,7 @@ Mat material(float id,vec3 p,inout vec3 n){
   float r=smoothstep(.34,.66,vn(p.xy*5.+p.z*9.)*.65+vn(p.xy*21.+p.z*31.)*.35);
   m.alb=mix(vec3(.12,.1,.09),vec3(.3,.1,.025)*(.6+.9*vn(p.xy*47.)),r);m.metal=mix(.7,.15,r);m.rough=mix(.35,.9,r);
  }
- else if(S==8&&k==46){map(p);return vestment();}
+ else if(S==8&&k==46){map(p);return vestment(n);}
  else if(k==33){m.emi=vec3(9,4,1)*(.8+.4*vn(vec2(T*9.,p.x*7.)));}
  else if(k==34){m.alb=vec3(1,.11,.46);m.metal=1.;m.rough=.07;}
  else if(k==35){ // letters: the artwork's hatching while wet, then solid mirror-polished pink
@@ -1476,7 +1519,22 @@ vec3 shade(vec3 p,vec3 rd,vec3 n,Mat m,out vec3 kS){
  if(S==1)c+=m.alb*vec3(.05,.35,.3)*sat(.6-n.y*.4)*occ*.5; // glow bounced off the flora
  if(S==2)c+=m.alb*vec3(.5,.2,.3)*exp(-p.y*.5)*occ*.3;
  if(S==4)c+=m.alb*vec3(1,.65,.4)*(.04+.14*sat(n.x))*occ;
- if(S==8)c+=m.alb*(vec3(.09,.08,.11)+vec3(.12,.07,.04)*sat(n.x))*occ;
+ if(S==8){
+  c+=m.alb*(vec3(.09,.08,.11)+vec3(.12,.07,.04)*sat(n.x))*occ;
+  float I=smoothstep(4.8,3.2,length(p.xz-vec2(0,40.6)))*smoothstep(4.,2.,p.y); // warm light from above the nave falls on the choir
+  if(I>0.){
+   float dip=m.metal==0.?sat(map(p+n*.035).x/.035):1.;     // creases
+   vec3 K=vec3(-.62,.70,-.35);
+   float k=dot(n,K);
+   if(k>-.3){
+    float s=1.,t=.02+.02*gJit;                              // a wide lamp: soft penumbra on both sides of the edge
+    for(int i=0;i<14&&t<1.2&&s>-1.;i++){float h=map(p+n*.008+K*t).x;s=min(s,h/(.11*t));t+=clamp(min(h,lim),.03,.2);}
+    s=smoothstep(-1.,1.,s)*(.5+.5*dip);
+    c+=(brdf(m,F0,n,v,K,a)*1.65+m.sss*m.alb*vec3(1,.3,.15)*exp(-k*k*9.))*vec3(1,.84,.64)*I*(m.sss>0.?max(s,.35):s);
+   }
+   c+=m.alb*vec3(.17,.145,.12)*(.7+.3*n.y-.35*n.z)*I*occ*dip;
+  }
+ }
  if(S==5)for(int i=0;i<3;i++){ // sphere area lights (representative point)
   vec3 lv=LP[i]-p,r=reflect(rd,n),cr=dot(lv,r)*r-lv;
   vec3 sp=lv+cr*sat(.35/length(cr));

@@ -1,7 +1,7 @@
 # demo: a 64K intro
 
 Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sky, music) is computed at run time.
-`demo.exe` is **57,344 bytes**, built with plain MSVC and no packer.
+`demo.exe` is **65,024 bytes**, built with plain MSVC and no packer.
 
 | No. | Time | Scene | Shows |
 |-----|------|-------|-------|
@@ -13,7 +13,7 @@ Ten scenes, 5:00 plus a 6 s credit, 128 BPM. Everything (geometry, materials, sk
 | 6 | 2:30 | Night race | Street race through a wet neon city: two rivals, traffic, two drifted corners, nitro finish; the round map and the rev counter show the car's real position, speed and gear, and the engine sound follows them |
 | 7 | 3:00 | Hall | Recessed tracery windows with leaded glass and matching light beams, ground fog, marble, Menger sponge |
 | 8 | 3:30 | Core | Folding fractal, ending on a slow zoom into it |
-| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes; a choir and its conductor in cassocks and surplices |
+| 9 | 4:00 | Gothic cathedral | Stained glass, light beams, a chrome-pipe organ playing a variation in the manner of Bach's Air, shaking with its notes; 24 singers and their conductor in cassocks and draped surplices, singing, breathing and turning pages |
 | 10 | 4:30 | Pinke Geilheit | The title rises letter by letter from pink liquid metal, dripping; grand finale |
 | | 5:00 | Credit | (c) Grownz, 2026, then black and exit |
 
@@ -90,13 +90,16 @@ Not needed: the limit is 65,536 bytes. To shrink further, link the same object f
   intersected analytically; only the nearest car runs the detailed distance field. Moving cars carry their own motion
   into the temporal pass and the motion blur; the map and gauges are drawn after both, so they stay sharp.
 - **Transitions:** the last bar of a scene dissolves into the next. Each pixel shades only one of the two.
+- **Choir:** the surplices are real cloth simulations (Blender, offline), stored as about 3,000 quantised 3D cosine waves
+  (3.8 KB) and turned back into distance volumes at start-up. A shader pass per slice adds fine pleats, sleeves, hood,
+  eight heads and the hands, and writes two 3D textures (about 165 MB of video memory). A figure then costs three texture reads.
 - **Title:** the lettering outlines are polygons, baked once into a 2D distance texture and extruded
   with a ridged profile.
 
 ## Performance
 
-GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 3 to 13 ms. The cathedral, reef, title and forest
-(12 to 13 ms) are the heaviest; the night race takes about 9 ms. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
+GPU time per 1920x1080 frame on an RTX 3090, from 13 stills: 3 to 13 ms. The reef, title and forest
+(12 to 13 ms) are the heaviest; the night race and the choir take about 9 ms. An RTX 3060 has not been tested. A GPU timer lowers the shading resolution (down to 50 %)
 when a frame passes 15 ms. Shading is capped near 1080p and temporally upsampled above that.
 
 ## Audio
@@ -118,7 +121,7 @@ pattern functions that trigger the drums.
 - Cameras live in GLSL, so reprojection needs no matrix code or uploads.
 - One common shader chunk is passed to every program as the first source string.
 - No CRT: own sine, exp2 and PRNG; `memset`/`memcpy` are four lines.
-- `pack.py` strips comments and whitespace from the GLSL, shortens its names, then packs it (84 KB to 26 KB) with a small
+- `pack.py` strips comments and whitespace from the GLSL, shortens its names, then packs it (94 KB, with 52 KB of cloth data, to 29 KB) with a small
   context-mixing arithmetic coder: nine predictors blended by a tiny neural mixer. `src/unpack.h` undoes it at startup
   on both platforms and replaced MSZIP from `cabinet.dll`; that is what made room for the race.
 - Audio is precomputed, so there is no streaming thread or ring buffer on Windows.
@@ -130,6 +133,8 @@ pattern functions that trigger the drums.
     src/taa.frag     temporal resolve
     src/post.frag    post stack
     src/text.frag    title lettering
+    src/bake.frag    the choir's figures, baked into 3D textures
+    src/cloth.bin    the simulated surplices, made by tools/choir_cloth.py
     src/synth.h      music and sound effects
     src/unpack.h     shader text decompressor
     src/demo.h       GL setup and frame loop (portable)

@@ -4,7 +4,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #ifndef VERSION
-#define VERSION 3                    // 0.3: major*1000+minor. Raise it for every release, tag "v0.3".
+#define VERSION 4                    // 0.4: major*1000+minor. Raise it for every release, tag "v0.4".
 #endif
 #define REPO "Grownz/PinkeGeilheit64k"
 

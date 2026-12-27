@@ -73,11 +73,11 @@ def shorten_locals(texts):
 assert shorten_locals(['float go(float abc){float xyz=abc.x,b=1.;}\n']) == ['float go(float a){float c=a.x,b=1.;}\n']
 
 root = pathlib.Path(__file__).parent / 'src'
-FILES = [('common', 'common.glsl'), ('scene', 'scene.frag'), ('taa', 'taa.frag'), ('post', 'post.frag'), ('text', 'text.frag')]
+FILES = [('common', 'common.glsl'), ('scene', 'scene.frag'), ('taa', 'taa.frag'), ('post', 'post.frag'), ('text', 'text.frag'), ('bake', 'bake.frag')]
 texts = shorten(shorten_locals([minify((root / f).read_text()) for _, f in FILES]))
 for (_, f), t in zip(FILES, texts):
     print(f'{f}: {len(t)} bytes')
-blob = b''.join(t.encode() + b'\0' for t in texts)
+blob = b''.join(t.encode() + b'\0' for t in texts) + (root / 'cloth.bin').read_bytes()   # the simulated surplices, see tools/choir_cloth.py
 
 def squash(x):
     t = (1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094)
@@ -133,7 +133,7 @@ tag = f'// {zlib.crc32(blob + pathlib.Path(__file__).read_bytes()):08x}\n'   # p
 target = root / 'shaders.h'
 if not target.exists() or not target.read_text().startswith(tag):
     data = compress(blob)
-    names = [n for n, _ in FILES]
+    names = [n for n, _ in FILES] + ['cloth']
     target.write_text(tag + f'enum{{{",".join("SH_" + n.upper() for n in names)}}};\nstatic const char *shd[{len(names)}];\n'
                       f'static char sh_blob[{len(blob)}];\n'
                       f'static const unsigned char sh_packed[]={{{",".join(map(str, data))}}};\n')

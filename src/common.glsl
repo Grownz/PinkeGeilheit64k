@@ -93,7 +93,8 @@ vec2 engine(float v){ // gear and rpm / 1000 at a speed; synth.h has the same
 }
 float roll; // of the camera, set by camera()
 
-float choirLook(float u){return smoothstep(11.,17.,u)*(1.-smoothstep(23.,28.,u));}
+float choirLook(float u){return smoothstep(7.,14.,u)*(1.-smoothstep(23.,28.,u));}
+float closer(float u){return smoothstep(15.5,21.,u)*(1.-smoothstep(23.,27.,u));}
 void camera(int s,float t,out vec3 ro,out vec3 ta){
  float u=t-SEC*float(SLOT[s]);roll=0.;
  if(s==0){float a=1.+u*.11-.075*max(u-15.,0.),r=mix(3.3,1.85,smoothstep(0.,30.,u))-.2*smoothstep(15.,30.,u);
@@ -113,9 +114,11 @@ void camera(int s,float t,out vec3 ro,out vec3 ta){
  else if(s==6){ro=vec3(sin(u*.13)*1.5,2.7+sin(u*.17)*.6,u);ta=ro+vec3(sin(u*.09),.05+.9*smoothstep(17.,29.,u),2.5);}
  else if(s==7){float a=u*.05-.7,r=mix(12.,7.8,smoothstep(0.,30.,u));
   ro=vec3(sin(a)*r,1.6+1.8*sin(u*.11),-cos(a)*r);ta=vec3(-.8,1.3,0);}
- else if(s==8){float k=smoothstep(8.,29.,u);ro=vec3(sin(u*.14)*1.6*(1.-.7*k),2.2+2.2*k,1.+u*1.18);
-  ta=ro+vec3(sin(u*.09)*.25*(1.-k),.2+.25*k,1);
-  ta=ro+normalize(mix(normalize(ta-ro),normalize(vec3(0,1.75,42.4)-ro),choirLook(u)));}
+ else if(s==8){ // up the aisle to the choir, a closer look at one side of it, then up to the rose window
+  float k=smoothstep(3.,17.,u),e=smoothstep(22.5,29.,u);
+  ro=vec3(sin(u*.14)*1.6*(1.-k)+.35*sin(u*.45)*k*(1.-e),2.2-.5*k+2.7*e,mix(1.+u*1.18,35.5-1.3*e,k));
+  ta=ro+vec3(sin(u*.09)*.25*(1.-k),.2+.25*e,1);
+  ta=ro+normalize(mix(normalize(ta-ro),normalize(vec3(.75*closer(u),1.05+.1*closer(u),40.5)-ro),choirLook(u)));}
  else if(s==9){float a=.5*sin(u*.13)*(1.-smoothstep(17.,27.,u)),k=smoothstep(1.,18.,u),r=mix(5.6,8.4,k);
   ro=vec3(sin(a)*r,mix(.9,3.3,k),cos(a)*r);ta=vec3(0,mix(.5,3.1,smoothstep(3.,18.,u)),0);}
  else{float a=u*.17-.1*max(u-16.,0.),r=7.5+1.8*sin(u*.23);ro=vec3(cos(a)*r,2.7+1.5*sin(u*.31),sin(a)*r);ta=vec3(0,mix(1.8,2.1,smoothstep(14.,26.,u)),0);}
@@ -133,7 +136,7 @@ mat3 basis(vec3 ro,vec3 ta){ // of the camera set last
 }
 float lens(int s,float t){ // focal length; scenes 0 and 5 end on a slow zoom into their fractal
  float u=t-SEC*float(SLOT[s]);
- if(s==8)return 1.6*(1.+2.3*choirLook(u));
+ if(s==8)return 1.6+1.7*closer(u);
  if(SC==3&&s==3)return 1.55-.4*smoothstep(20.6,22.,u)-.1*smoothstep(2.,6.,u); // wider with the speed
  return s==0?1.6*(1.+2.*smoothstep(13.,30.,u)):s==5?1.6*(1.+2.3*smoothstep(14.,29.5,u)):1.6;
 }
