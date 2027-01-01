@@ -43,9 +43,19 @@ Debug build keys, in addition: Left/Right seek 5 s, `D` jumps to the next scene,
 add `-t=250` to render only that second. `-f=298` starts playback at that second.
 
 Linux (`gcc python3 libx11-dev libgl-dev libasound2-dev`): `sh build.sh`; the program opens fullscreen, `-w`
-for a window. `sh packaging/flatpak.sh` builds a Flatpak for SteamOS / Steam Deck. The Linux version is
-experimental: the 0.4 Linux pre-release ran fine on a Steam Deck; newer versions have not been tried on one yet. Under WSL's
-GPU driver the picture stays black. It has no pause, scene-jump or photo keys and no self-update.
+for a window. The Linux version is experimental; the releases have run fine on real hardware, a Steam Deck
+included. Under WSL's GPU driver the picture stays black. It has no pause, scene-jump or photo keys, and the
+program does not update itself.
+
+Steam Deck (desktop mode, Konsole) and other Linux with Flatpak, with updates through `flatpak update`:
+
+    flatpak install --user https://grownz.github.io/PinkeGeilheit64k/PinkeGeilheit64k.flatpakref
+
+If a `.flatpak` file from a release is already installed, remove it first:
+`flatpak uninstall io.github.grownz.PinkeGeilheit64k`.
+
+Publishing an update: `sh packaging/flatpak.sh` where the signing key is (builds the Flatpak and
+`build/pages`), then `sh packaging/publish-pages.sh` where git can push.
 
 ### Packing
 
