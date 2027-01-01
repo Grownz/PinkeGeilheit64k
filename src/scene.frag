@@ -13,7 +13,7 @@ vec3 bulbC;
 struct Mat{vec3 alb,emi;float metal,rough,sss,film;};
 
 // ---- per-scene environment (also the IBL source) ------------------------------
-const vec3 SUN[10]=vec3[](vec3(.6,.6,.5),vec3(-.35,.55,.75),vec3(.3,.22,.93),vec3(0,1,0),vec3(.78,.58,.22),vec3(.4,.7,-.5),vec3(.25,.93,.27),vec3(.75,.35,-.4),vec3(.82,.52,.22),vec3(.3,.65,.7));
+const vec3 SUN[10]=vec3[](vec3(.6,.6,.5),vec3(-.35,.55,.75),vec3(.3,.22,.93),vec3(0,1,0),vec3(.89,.39,.22),vec3(.4,.7,-.5),vec3(.25,.93,.27),vec3(.75,.35,-.4),vec3(.82,.52,.22),vec3(.3,.65,.7));
 const vec3 SUNC[10]=vec3[](vec3(3.2,2.6,2.2),vec3(1.4,2.2,3.2),vec3(3.5,1.5,.7),vec3(0),vec3(5,3.6,2.2),vec3(1.2,1.4,2.2),vec3(1.1,2.4,2.6),vec3(3.6,3.1,2.6),vec3(5.5,4.6,3.6),vec3(2.4,1.7,2.2));
 const vec3 ZEN[10]=vec3[](vec3(.004,.006,.02),vec3(.008,.02,.06),vec3(.02,.04,.12),vec3(.002,.004,.012),vec3(.05,.045,.06),vec3(.004,.003,.015),vec3(.03,.22,.33),vec3(.001,.001,.004),vec3(.03,.03,.055),vec3(0));
 const vec3 HOR[10]=vec3[](vec3(.07,.03,.1),vec3(.03,.13,.17),vec3(.55,.16,.12),vec3(.03,.016,.024),vec3(.16,.11,.08),vec3(.09,.02,.11),vec3(.004,.06,.11),vec3(.004,.004,.012),vec3(.09,.07,.075),vec3(.004,0,.003));
@@ -262,6 +262,7 @@ vec2 city(vec3 p){
  float t=box(b,vec3(w,H,w))-.05;
  t=min(t,box(b-vec3(0,H,0),vec3(w*.65,H*.22,w*.65))-.05);
  t=min(t,box(b-vec3(0,H*1.22,0),vec3(.04,H*.18,.04)));
+ t=min(t,min(box(b-vec3(0,H,0),vec3(w+.12,.14,w+.12)),box(b-vec3(0,H*1.22,0),vec3(w*.65+.1,.1,w*.65+.1)))); // cornices
  t=max(t,-(abs(mod(p.y,3.2)-1.6)-.06)-min(abs(abs(q.x)-w),abs(abs(q.y)-w))+.02); // floor grooves
  if(t<res.x){res=vec2(t,7);trap=h;}
  lim=min(lim,4.-max(abs(q.x),abs(q.y))+.15);
@@ -270,7 +271,8 @@ vec2 city(vec3 p){
  if(abs(zz)>1.)res.x=min(res.x,abs(zz)-.6);else{
   vec3 q=vec3(p.x,p.y-boardY(p.z-zz),zz);
   float d=max(box(q,vec3(2.6,1.65,.09)),-box(q,vec3(2.34,1.39,.5)));
-  d=min(d,box(vec3(abs(q.x)-4.3,abs(q.y)-1.5,q.z),vec3(1.8,.055,.05))); // braces into the buildings
+  vec3 e=vec3(abs(q.x)-1.7,q.y+1.95,q.z);                 // two rocket engines hold it up
+  d=min(d,max(length(e.xz)-.24+.3*e.y,abs(e.y)-.3));
   U(res,d,49);
  }
  return res;
@@ -457,8 +459,8 @@ Mat raceMat(int k,vec3 p,inout vec3 n){
   m.alb=mix(m.alb,vec3(.5),line*(.55+.45*g));m.rough=mix(m.rough,.35,line*.7);
   n=normalize(n+vec3(vn(p.xz*31.)-.5,0,vn(p.xz*31.+9.)-.5)*.05*far_);
   vec3 r=route(p.xz);float d=bump(r.x,179.,204.,7.)-bump(r.x,365.,391.,7.);        // rubber left in the two corners,
-  if(d!=0.&&r.x<max(race(U_).x,race(U_+lead(U_,2)).x)-.6){                                                      // once a car has been there
-   float sk=smoothstep(.11,.05,abs(abs(r.y-2.65+.33*d)-.36))*abs(d)*(.75+.25*vn(p.xz*9.));
+  if(d!=0.){                                                      // once a car has been there
+   float sk=smoothstep(.11,.05,abs(abs(r.y-2.65+.33*d)-.36))*abs(d)*(.75+.25*vn(p.xz*9.))*max(step(r.x,race(U_).x-.6),.5*step(r.x,race(U_+lead(U_,2)).x-.6));
    m.alb*=1.-.92*sk;m.metal=sk;m.rough=mix(m.rough,.6,sk); // "metal" black: no sheen left
   }
  }else if(k==51){
@@ -851,14 +853,15 @@ vec2 station(vec3 p){
  float d=min(ring,max(length(vec2(sp.y,q.z))-.09,sp.x-3.3));
  float z=q.z,hub=max(r-.55-.12*step(.6,fract(z*2.2)),abs(z)-1.5);
  d=min(d,hub);
- // the axis carries gear of its own, so its rotation shows over the whole length
- float af=a-floor(a*1.2732+.5)/1.2732;                    // eight ribs
+ d=min(d,min(max(r-.76,abs(z)-.2),box(vec3(sp.x-.8,sp.y,z),vec3(.07,.15,.17)))); // the turning collar, clamps at the spokes
+ float af=atan(p.y,p.x);af-=floor(af*1.2732+.5)/1.2732;   // eight ribs; the tube and its gear stand still
  d=min(d,box(vec3(r*cos(af)-.66,r*sin(af),z),vec3(.07,.045,1.35)));
- d=min(d,box(q-vec3(.82,0,-.95),vec3(.14,.2,.26))-.02);   // tanks and a mast on one side only
- d=min(d,box(q-vec3(-.8,.12,.8),vec3(.12,.12,.34))-.05);
- d=min(d,box(q-vec3(0,1.,1.2),vec3(.025,.4,.025)));
- d=min(d,box(vec3(sp.x-.45,sp.y,z+2.4),vec3(.24,.025,.55))); // tail fins
- d=min(d,length(q-vec3(0,0,1.5))-.42);
+ d=min(d,box(p-vec3(.82,0,-.95),vec3(.14,.2,.26))-.02);   // tanks and a mast on one side only
+ d=min(d,box(p-vec3(-.8,.12,.8),vec3(.12,.12,.34))-.05);
+ d=min(d,box(p-vec3(0,1.,1.2),vec3(.025,.4,.025)));
+ vec2 f=abs(p.xy);
+ d=min(d,box(vec3(max(f.x,f.y)-.45,min(f.x,f.y),z+2.4),vec3(.24,.025,.55))); // tail fins
+ d=min(d,length(p-vec3(0,0,1.5))-.42);
  d=min(d,max(r-.03,abs(z-2.4)-.7));
  vec2 res=vec2(d*.8,20);
  vec3 w=vec3(abs(p.x)-2.3,p.y,p.z+2.6);                   // solar wings stay sun-locked
@@ -1058,7 +1061,7 @@ void person(vec3 q,int b,int k,float h,float size,inout vec2 res){
    if(d<res.x){res=vec2(d,46);figP=p;figH=h;figK=8;figC=2;}
   }
  }else{ // beating time
-  p=q-vec3(.33,1.2,-.13);p.xy*=rot(-.1+.16*sin(T*3.35));p.yz*=rot(.5+.13*sin(T*6.7));
+  p=q-vec3(.33,1.2,-.13);p.xy*=rot(-.1+.16*sin(T*3.35));p.yz*=rot(-.45+.13*sin(T*6.7));
   part(p,vec3(-.11,-.05,-.11),vec3(.22,.5,.22),9,h,size,res);
  }
 }
@@ -1237,14 +1240,16 @@ vec2 pinkPool(vec3 p){
  // away from the title only its bounding box counts: the slab limits would stall the march there
  float l=length(max(vec3(abs(p.x)-5.8,p.y-6.8,abs(p.z)-.7),0.))+.1;
  if(l<.4)l=smin(min(word(p,0),word(p,1)),drips(p),.06);
- vec3 k=p-vec3(4.6,h*.8-.05,2.2);                       // a rubber duck, of course
- float q=length(k)-1.3;
+ vec3 k=p-vec3(1.1*(20.5-u),h*.8-.05,1.8);             // a rubber duck, of course: it swims across from the right
+ float q=length(k)-1.75;
  if(q>.3)res.x=min(res.x,q);else{
-  k.xz*=rot(-.5+.5*sin(T*.4));k.xy*=rot(h*2.);k.x=abs(k.x);
-  q=smin((length((k-vec3(0,.2,-.05))/vec3(.44,.32,.62))-1.)*.32,length(k-vec3(0,.76,.28))-.29,.08);
+  k=vec3(k.z,k.y,-k.x)/1.35;k.xy*=rot(h*2.);
+  vec3 e=k-vec3(0,.76,.28);e.xz*=rot(-1.5*smoothstep(18.7,19.6,u)*(1.-smoothstep(21.8,22.7,u))); // the head turns our way
+  q=smin((length((k-vec3(0,.2,-.05))/vec3(.44,.32,.62))-1.)*.32,length(e)-.29,.08);
   q=smin(q,length(k-vec3(0,.48,-.62))-.07,.25);
-  float beak=(length((k-vec3(0,.72,.58))/vec3(.15,.05,.16))-1.)*.05;
-  trap=beak<q?1.:length(k-vec3(.12,.84,.52))<.06?2.:0.;q=min(q,beak)*.8;
+  float beak=(length((e-vec3(0,-.04,.3))/vec3(.15,.05,.16))-1.)*.05;
+  bool wink=e.x>0.&&abs(u-21.)<.25&&abs(e.y-.08)>.016;   // its left eye
+  trap=beak<q?1.:length(vec3(abs(e.x),e.yz)-vec3(.12,.08,.24))<.065&&!wink?2.:0.;q=min(q,beak)*1.08;
   if(q<res.x)res=vec2(q,36);
  }
  float k2=.1+.3*(1.-smoothstep(10.,24.,u));          // meniscus: gooey while emerging
@@ -1357,7 +1362,9 @@ Mat material(float id,vec3 p,inout vec3 n){
   float r=h31(vec3(floor(g),h*91.));
   if(S==3)r=g.y<1.?.6+.4*r:r*(.8+.25*fract(h*5.));                                          // shops below, few lights above
   float win=step(.1,f.x)*step(f.x,.9)*step(.2,f.y)*step(f.y,.85)*step(abs(n.y),.5);
-  m.alb=mix(vec3(.09,.1,.12),vec3(.02,.03,.05),win);m.metal=mix(.1,.85,win);m.rough=mix(.5,.08,win);
+  float top=1e3;
+  if(S!=3){top=4.+20.*h*h+3.*h21(c.yx);if(p.y>top+.2)top*=1.22;win*=step((floor(g.y)+.85)/W.y,top-.3);} // whole rows only, under a solid attic
+  m.alb=mix(vec3(.09,.1,.12),vec3(.02,.03,.05),win);if(p.y>top-.16)m.alb=vec3(.3,.24,.2);m.metal=mix(.1,.85,win);m.rough=mix(.5,.08,win);
   if(win>0.){ // intersect the view ray with a virtual room behind the pane
    bool sx=abs(n.x)>abs(n.z);
    vec3 rdl=vec3(sx?gRd.z:gRd.x,gRd.y,max(-dot(gRd,n),.05));
@@ -1415,7 +1422,7 @@ Mat material(float id,vec3 p,inout vec3 n){
  else if(k==16){m.emi=vec3(8,3.5,1.5)*(.6+2.*J.z);}
  else if(k==17){m.alb=vec3(.9);m.metal=1.;m.rough=.05;}
  else if(S==7&&k==20){
-  vec3 q=p;q.xy*=rot(T*.14);
+  vec3 q=p;if(abs(p.z)<.21||abs(p.z)<.45&&length(p.xy)>.8)q.xy*=rot(T*.14); // the turning parts carry their pattern
   float a=atan(q.y,q.x),r=length(q.xy);
   vec2 g=floor(vec2(a*14.,q.z*9.+r*3.));
   float h=h21(g);
@@ -1646,6 +1653,12 @@ vec3 holo(vec3 ro,vec3 rd,float tmax,vec3 c){
  for(int i=3;i>=0;i--){ // far one first
   float z=(first+float(i))*24.+16.,t=(z-ro.z)/rd.z;
   if(t>tmax)continue;
+  for(int j=0;j<2;j++){                                    // their plumes
+   vec2 o=vec2(j==0?-1.7:1.7,z)-ro.xz;float s=dot(o,rd.xz)/dot(rd.xz,rd.xz),v=(boardY(z)-2.25-ro.y-rd.y*s)/2.2;
+   if(s<0.||s>tmax||v<0.||v>1.)continue;
+   float x=length(rd.xz*s-o)/(.12+.25*v);
+   c+=mix(vec3(7,3.5,1.4),vec3(3,.4,.1),v)*exp(-x*x-s*.012)*(1.-v)*(.6+.8*vn(vec2(v*9.-T*14.,j)));
+  }
   vec3 h=ro+rd*t;
   vec2 q=vec2(h.x,h.y-boardY(z));
   if(abs(q.x)>2.34||abs(q.y)>1.39)continue;                // only inside the frame
@@ -1783,7 +1796,7 @@ void main(){
  if(S==1||S==6||S==8)col+=sparks(ro,rd,primary);
  if(S==0)col+=embers(ro,rd,primary);
  if(S==7)for(int i=0;i<5;i++){ // beacons: four on the rim, turning with it, one on the mast
-  vec2 e=(i<4?vec2(cos(float(i)*1.5708),sin(float(i)*1.5708))*3.68:vec2(0,1.45))*rot(T*.14);
+  vec2 e=(i<4?vec2(cos(float(i)*1.5708),sin(float(i)*1.5708))*3.68:vec2(0,1.45)*rot(-T*.14))*rot(T*.14);
   vec3 b=vec3(e,i<4?0.:1.2)-ro;
   float l=dot(b,rd),d2=max(dot(b,b)-l*l,0.);
   if(l<primary+.1)col+=(i==4?vec3(.2,2,.6):vec3(3,.25,.2))*float((uint[](0xBBA28E8Eu,0xB880EE88u,0xA2EA2A88u,0xA380EA8Eu,0xBB80EE8Bu,0xA3BB8BB8u,0xE8EEA02Bu,0xBB8EEEEEu,0x2BBB8EAAu,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u,0x0u)[int(T*17.06667)>>5&15]<<(int(T*17.06667)&31))>>31)*(exp(-d2*900.)*5.+.0016/(d2+.004));

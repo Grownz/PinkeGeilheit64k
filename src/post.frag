@@ -11,7 +11,7 @@ float arc(vec2 p,vec2 c,float r,float a0,float a1){ // degrees, counter-clockwis
 }
 float two(vec2 p){return min(min(arc(p,vec2(3,7),3.,-35.,180.),seg(p,vec2(5.46,5.28),vec2(0))),seg(p,vec2(0),vec2(6,0)));}
 float credits(vec2 p){ // "(c) Grownz, 2026"; cap height 10 units, origin at the left of the baseline
- float d=min(abs(length(p-vec2(5.2,5))-5.2),arc(p,vec2(5.2,5),2.5,45.,315.));            // copyright sign
+ float d=min(abs(length(p-vec2(7.7,5))-5.2),arc(p,vec2(7.7,5),2.5,45.,315.));            // copyright sign
  vec2 q=p-vec2(15,0);
  d=min(d,min(arc(q,vec2(5,5),5.,40.,360.),seg(q,vec2(10,5),vec2(5.6,5))));                // G
  q=p-vec2(28,0);d=min(d,min(seg(q,vec2(0),vec2(0,7)),arc(q,vec2(3.2,3.8),3.2,55.,180.)));  // r
@@ -20,7 +20,6 @@ float credits(vec2 p){ // "(c) Grownz, 2026"; cap height 10 units, origin at the
                             min(seg(q,vec2(4.5,6),vec2(6.8,0)),seg(q,vec2(6.8,0),vec2(9,7))))); // w
  q=p-vec2(57,0);d=min(d,min(min(seg(q,vec2(0),vec2(0,7)),arc(q,vec2(3,4),3.,0.,180.)),seg(q,vec2(6,4),vec2(6,0)))); // n
  q=p-vec2(66,0);d=min(d,min(min(seg(q,vec2(0,7),vec2(6,7)),seg(q,vec2(6,7),vec2(0))),seg(q,vec2(0),vec2(6,0))));    // z
- d=min(d,seg(p,vec2(75.4,.6),vec2(74.4,-2)));                                              // ,
  d=min(d,two(p-vec2(82,0)));
  q=p-vec2(91,0);d=min(d,min(min(arc(q,vec2(3,7),3.,0.,180.),arc(q,vec2(3),3.,180.,360.)),
                             min(seg(q,vec2(0,3),vec2(0,7)),seg(q,vec2(6,3),vec2(6,7))))); // 0
@@ -100,11 +99,16 @@ vec3 hud(vec3 c,vec2 fc){
 void main(){
  if(T>=SEC*10.){ // 5 s of credits, then black
   float unit=R.y*.0042;
-  vec2 p=(gl_FragCoord.xy-R.xy*.5)/unit+vec2(57.5,5);
-  float w=1.;if(p.y<-5.){w=.35*exp(p.y*.06);p.y=-10.-p.y;p.x+=sin(p.y*2.+T*4.)*p.y*.05;}     // a wet floor below the sign
-  float d=credits(p);
-  w*=T<SEC*10.+1.6?step(.4,vn(vec2(T*14.,3))):1.;                                            // the tube takes a moment to strike
-  O=vec4((vec3(1,.75,.88)*sat((.6-d)*unit+.5)+vec3(1,.05,.42)*(.75*exp(-d*.55)+.2*exp(-d*.09)))*w*(smoothstep(SEC*10.,SEC*10.+.5,T)*smoothstep(SEC*10.+6.,SEC*10.+5.,T)),1);
+  vec2 p=(gl_FragCoord.xy-R.xy*.5)/unit+vec2(58.75,5);
+  float w=1.;vec3 c=vec3(0);
+  for(int i=0;i<2;i++){                                                          // the sign, then below it its image
+   float d=credits(p);
+   c+=(vec3(1,.75,.88)*sat((.6-d)*unit+.5)+vec3(1,.05,.42)*(.75*exp(-d*.55)+.2*exp(-d*.09)))*w;
+   if(p.y>=-5.)break;
+   w=.35*exp(p.y*.06);p.y=-10.-p.y;p.x+=sin(p.y*2.+T*4.)*p.y*.05;                   // a wet floor
+  }
+  c*=T<SEC*10.+1.6?step(.4,vn(vec2(T*14.,3))):1.;                                  // the tube takes a moment to strike
+  O=vec4(c*(smoothstep(SEC*10.,SEC*10.+.5,T)*smoothstep(SEC*10.+6.,SEC*10.+5.,T)),1);
   return;
  }
  vec2 uv=gl_FragCoord.xy/R.xy;
